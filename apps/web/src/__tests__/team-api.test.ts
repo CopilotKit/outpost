@@ -14,6 +14,7 @@ const mockInviteTokenCreate = vi.fn();
 const mockInviteTokenUpdate = vi.fn();
 const mockInviteTokenDeleteMany = vi.fn();
 const mockOrganizationFindFirst = vi.fn();
+const mockTemplateOverrideFindUnique = vi.fn();
 const mockTransaction = vi.fn();
 
 vi.mock('@copilotkit/outpost/db', () => ({
@@ -35,6 +36,9 @@ vi.mock('@copilotkit/outpost/db', () => ({
         },
         organization: {
             findFirst: (...args: unknown[]) => mockOrganizationFindFirst(...args),
+        },
+        templateOverride: {
+            findUnique: (...args: unknown[]) => mockTemplateOverrideFindUnique(...args),
         },
         $transaction: (...args: unknown[]) => mockTransaction(...args),
     },
@@ -60,6 +64,7 @@ vi.mock('next-auth', () => ({
 
 // ─── Import route handlers ─────────────────────────────────────────────────
 
+import { sendEmail } from '@copilotkit/outpost/shared/server';
 import { POST as invitePost } from '@/app/api/team/invite/route';
 import { GET as teamGet } from '@/app/api/team/route';
 import { PATCH as memberPatch, DELETE as memberDelete } from '@/app/api/team/[id]/route';
@@ -114,6 +119,86 @@ function memberSession() {
 describe('Team API', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+    });
+
+    it('uses a saved invite template for new and resent invitations, then falls back after removal', async () => {
+        const actual = await vi.importActual<typeof import('@copilotkit/outpost/shared/server')>(
+            '@copilotkit/outpost/shared/server',
+        );
+        const delivered = vi.fn().mockResolvedValue({ id: 'mail-1' });
+        vi.mocked(sendEmail).mockImplementation((options) =>
+            actual.sendEmail({ ...options, transport: { send: delivered } }),
+        );
+        mockGetServerSession.mockResolvedValue(adminSession());
+        mockOrganizationFindFirst.mockResolvedValue({
+            name: 'Example Org',
+            email: 'org@example.test',
+        });
+        mockTeamMemberCreate.mockResolvedValue({
+            id: 'm1',
+            email: 'person@example.test',
+            role: 'MEMBER',
+            status: 'INVITED',
+        });
+        mockInviteTokenDeleteMany.mockResolvedValue({ count: 1 });
+        mockInviteTokenCreate.mockResolvedValue({ token: 'token' });
+
+        try {
+            for (const saved of [true, false]) {
+                mockTemplateOverrideFindUnique.mockResolvedValue(
+                    saved
+                        ? { subject: 'Custom {{org.name}}', body: 'Hello {{member.name}}' }
+                        : null,
+                );
+                const deliveriesBefore = delivered.mock.calls.length;
+                mockTeamMemberFindUnique
+                    .mockResolvedValueOnce(null)
+                    .mockResolvedValueOnce({ name: 'Admin' });
+                expect(
+                    (
+                        await invitePost(
+                            jsonRequest('http://localhost:3000/api/team/invite', {
+                                email: 'person@example.test',
+                            }),
+                        )
+                    ).status,
+                ).toBe(200);
+                mockTeamMemberFindUnique.mockResolvedValueOnce({
+                    id: 'm1',
+                    name: 'person',
+                    email: 'person@example.test',
+                    role: 'MEMBER',
+                    status: 'INVITED',
+                });
+                expect(
+                    (
+                        await resendInvite(
+                            jsonRequest('http://localhost:3000/api/team/invite/resend', {
+                                memberId: 'm1',
+                            }),
+                        )
+                    ).status,
+                ).toBe(200);
+                expect(delivered.mock.calls.length).toBe(deliveriesBefore + 2);
+                expect(mockTemplateOverrideFindUnique).toHaveBeenCalledWith({
+                    where: { slug: 'invite' },
+                });
+                const messages = delivered.mock.calls.slice(-2).map(([message]) => message);
+                for (const message of messages) {
+                    if (saved) {
+                        expect(message.subject).toBe('Custom Example Org');
+                        expect(message.text).toContain('Hello person');
+                    } else {
+                        expect(message.subject).toBe("You've been invited to join Example Org");
+                        expect(message.text).toContain("You've been invited to join");
+                    }
+                }
+            }
+        } finally {
+            vi.mocked(sendEmail)
+                .mockReset()
+                .mockResolvedValue({ success: true, method: 'console' });
+        }
     });
 
     // ── Invite creates member + token ──────────────────────────────────────

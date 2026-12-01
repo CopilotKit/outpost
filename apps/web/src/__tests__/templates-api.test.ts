@@ -221,6 +221,16 @@ describe('template persistence and preview (outpost#226)', () => {
             expect(mockOverrideUpsert).not.toHaveBeenCalled();
         });
 
+        it('rejects control characters in the subject', async () => {
+            const res = await putTemplate(
+                jsonRequest({ subject: 'Hi\r\nBcc: attacker@example.com', body: 'b' }),
+                routeParams(REAL_SLUG),
+            );
+
+            expect(res.status).toBe(400);
+            expect(mockOverrideUpsert).not.toHaveBeenCalled();
+        });
+
         it('rejects a body that is not valid JSON', async () => {
             const badRequest = {
                 json: async () => {
@@ -488,6 +498,24 @@ describe('template persistence and preview (outpost#226)', () => {
             expect(data.subject).toBe('Hi Jane Smith');
             expect(data.html).toContain('Jane Smith');
             expect(data.html).not.toContain('{{member.name}}');
+        });
+
+        it('previews invite templates with the context invitation emails receive', async () => {
+            const res = await previewTemplate(
+                jsonRequest({
+                    draft: {
+                        subject: 'Invite expires in {{invite.expiresIn}}',
+                        body: 'app={{app.url}} ticket={{ticket.displayId}} expires={{invite.expiresIn}}',
+                    },
+                }),
+                routeParams('invite'),
+            );
+            const data = await res.json();
+
+            expect(data.subject).toBe('Invite expires in 1 hour');
+            expect(data.html).toContain('app= ticket= expires=1 hour');
+            expect(data.html).not.toContain('app.outpost.dev');
+            expect(data.html).not.toContain('TKT-0042');
         });
     });
 });

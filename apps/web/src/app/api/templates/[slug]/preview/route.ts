@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/lib/auth';
-import { prisma } from '@copilotkit/outpost/db';
+import { findTemplateOverride } from '@/lib/template-override';
 import { isKnownTemplateSlug, renderTemplate } from '@copilotkit/outpost/shared/server';
 import type { TemplateContext } from '@copilotkit/outpost/shared/server';
 
@@ -46,6 +46,18 @@ const SAMPLE_CONTEXT: TemplateContext = {
         assignedToYou: '3',
         awaitingResponse: '2',
     },
+};
+
+/** Invite previews use the same context shape the invite routes send. */
+const INVITE_SAMPLE_CONTEXT: TemplateContext = {
+    org: { name: 'Acme Corp', email: 'support@example.com' },
+    member: {
+        name: 'Alex Member',
+        email: 'alex@example.com',
+        invitedBy: 'John Admin',
+        role: 'Engineer',
+    },
+    invite: { url: 'https://app.outpost.dev/invite/sample-token', expiresIn: '1 hour' },
 };
 
 /**
@@ -107,9 +119,10 @@ export async function POST(
 
     const body = (parsed ?? {}) as Record<string, unknown>;
 
-    let context = SAMPLE_CONTEXT;
+    const sampleContext = slug === 'invite' ? INVITE_SAMPLE_CONTEXT : SAMPLE_CONTEXT;
+    let context = sampleContext;
     if (body.context && typeof body.context === 'object') {
-        context = { ...SAMPLE_CONTEXT, ...(body.context as object) };
+        context = { ...sampleContext, ...(body.context as object) };
     }
 
     // A draft that is present but unusable is a client bug, not a request to preview
@@ -136,10 +149,7 @@ export async function POST(
     // wins over the stored row, which is the whole point of previewing edits.
     const lookup = useDraft
         ? async () => ({ subject: draft!.subject as string, body: draft!.body as string })
-        : async (s: string) => {
-              const override = await prisma.templateOverride.findUnique({ where: { slug: s } });
-              return override ? { subject: override.subject, body: override.body } : null;
-          };
+        : findTemplateOverride;
 
     const result = await renderTemplate(slug, context, lookup);
     if (!result) {
