@@ -1,104 +1,101 @@
 # Outpost
 
-Outpost is the support platform CopilotKit uses to run its own community support.
+**Open-source support operations for developer tools.**
 
-People ask for help in a lot of places: Discord, Slack, Teams, GitHub issues and discussions, email, the web. Outpost turns each of those conversations into a ticket with one history. An AI agent drafts a reply from the real docs and source code. If it can't back the answer up, a person takes it instead.
+Your users ask for help everywhere: Discord, Slack, Teams, GitHub, email, the web. Outpost brings every one of those conversations into a single inbox and answers them with an AI agent that does its research first, so your team spends its time on the questions that actually need a person.
 
-> **Status: pre-1.0.** The platform is built and tested, and channels are moving into production one at a time. Progress is tracked under the [`roadmap: now`](https://github.com/CopilotKit/outpost/labels/roadmap%3A%20now) label. If something isn't there yet, treat it as working in the repo but not yet running in production.
+## Why Outpost
 
-## Why it's built this way
+**One inbox for every channel.** Each conversation becomes a ticket with its full history, no matter where it started. Replies go back to the same thread on the same platform, so your users never have to switch tools to get an answer.
 
-Most support bots have the same problem. When they don't know the answer, they answer anyway. The reply sounds confident, it's wrong, and it lands before anyone on the team has read the question.
+**Answers you can trust.** Before the agent replies, it searches your docs and source code, reads the exact version your user is running, and checks its draft against what it found. If it can't back up an answer, it doesn't guess. It hands the ticket to your team with the research already done.
 
-We'd rather send a short "a person will pick this up" than a confident wrong answer. So the agent has to show its work:
+**Fewer wrong answers reach your users.** Every draft is checked for made-up APIs and scored for confidence by a second model. Anything that falls short goes to a person instead of going out.
 
-- It looks things up before it writes. It searches the docs and code, reads source at a pinned commit, and checks release notes for the version the person is on.
-- Every API name in the draft has to appear in something it actually read. If the draft mentions one it made up, the reply is held back and the ticket goes to a person.
-- A second model checks the draft and scores how confident we should be. Low confidence goes to a person too.
-- A rule set catches the usual bad habits, like flattering openers, mixing up versions, or naming packages that no longer exist. Right now it records what it finds. It can be switched on to send those drafts to review.
+**Go live without the risk.** Shadow mode runs the full pipeline and saves each reply without posting it. You can see exactly how Outpost would answer real questions before you turn it on.
 
-## What's in the repo
+**Fits the tools you already use.** Two-way sync with Linear keeps engineering in the loop. HubSpot sync keeps your customer accounts up to date. SLAs, broadcasts, team management and a docs knowledge base are built into the dashboard.
 
-| Path                      | What it does                                                     |
-| ------------------------- | ---------------------------------------------------------------- |
-| `apps/web`                | Next.js dashboard and API, plus inbound email                    |
-| `apps/worker`             | Runs background jobs: AI replies, SLA checks, syncs, digests     |
-| `apps/discord-bot`        | Discord ingest, slash commands, thread management                |
-| `apps/slack-bot`          | Slack ingest over Socket Mode                                    |
-| `apps/teams-bot`          | Microsoft Teams ingest                                           |
-| `apps/github-app`         | GitHub issue and discussion webhooks                             |
-| `apps/linear-sync`        | Two-way sync between tickets and Linear                          |
-| `apps/release-bot`        | Posts new releases and videos to our Discord channels            |
-| `apps/discord-mcp`        | Read-only Discord MCP server for the weekly community report     |
-| `apps/docs`               | Static documentation site                                        |
-| `packages/outpost/ai`     | The support agent, classifier, sentiment and groundedness checks |
-| `packages/outpost/queue`  | Postgres job queue                                               |
-| `packages/outpost/db`     | Prisma schema and client                                         |
-| `packages/outpost/shared` | Shared types and platform adapters                               |
+**Simple to run.** Outpost needs Postgres and nothing else. There's no Redis and no separate message broker. The job queue runs on the same database as everything else.
 
-A few things worth knowing:
+## Getting started
 
-- There's no Redis. The job queue runs on Postgres, with `FOR UPDATE SKIP LOCKED` so more than one worker can pull jobs safely. It handles retries, timeouts, dead-lettering and scheduled jobs.
-- The support agent runs on OpenAI (`gpt-5.6-luna` by default). Anthropic is still there as a rollback. [`docs/support-agent.md`](./docs/support-agent.md) explains how it works and how to configure it.
-- Staging runs in shadow mode. The agent does all its work but saves the reply on the ticket instead of posting it, so we can check its answers without anyone seeing them. [`docs/deployment.md`](./docs/deployment.md#shadow-mode-staging-safety) covers which services read the flag.
-- Company data comes in from HubSpot, and tickets sync both ways with Linear.
+### Prerequisites
 
-## Running it locally
+- Node.js 24 or later
+- pnpm 9 or later
+- Docker, for the local Postgres database
+- An [OpenAI API key](https://platform.openai.com/api-keys), for AI replies
 
-You'll need Node 24+, pnpm 9+, and Docker for Postgres.
+### Run it locally
 
 ```bash
-git clone git@github.com:CopilotKit/outpost.git
+git clone https://github.com/CopilotKit/outpost.git
 cd outpost
 pnpm install
 
-docker compose up -d     # Postgres 16
-cp .env.example .env     # then fill it in
+docker compose up -d
+cp .env.example .env
+```
 
+Open `.env`, set `OPENAI_API_KEY` and `NEXTAUTH_SECRET`, then set up the database and start everything:
+
+```bash
 pnpm db:generate
 pnpm db:push
-pnpm db:seed
 pnpm dev
 ```
 
-`.env.example` lists every variable and which service reads it. For AI replies you need `OPENAI_API_KEY`. `ANTHROPIC_API_KEY` is only for the Anthropic rollback.
+Open [http://localhost:3000/setup](http://localhost:3000/setup) to create your organization and your first admin account. If you'd rather start with demo data, run `pnpm db:seed` before you open the dashboard.
 
-| Command          |                              |
-| ---------------- | ---------------------------- |
-| `pnpm dev`       | Run everything in watch mode |
-| `pnpm build`     | Build all apps and packages  |
-| `pnpm test`      | Run the tests                |
-| `pnpm typecheck` | Type-check every package     |
-| `pnpm lint`      | Lint every package           |
-| `pnpm format`    | Format with Prettier         |
+To connect a channel, add its credentials to `.env`. Each variable in `.env.example` is labeled with the service that reads it.
 
-The docs site has no build step. To preview it, run `npx serve apps/docs -l 4000` and open http://localhost:4000.
+### Useful commands
 
-Deploying, including which variables each service needs and how staging and production differ, is covered in [`docs/deployment.md`](./docs/deployment.md).
+| Command          | What it does                      |
+| ---------------- | --------------------------------- |
+| `pnpm dev`       | Run every app in watch mode       |
+| `pnpm build`     | Build every app and package       |
+| `pnpm test`      | Run the test suite                |
+| `pnpm typecheck` | Type-check every package          |
+| `pnpm lint`      | Lint every package                |
+| `pnpm format`    | Format the codebase with Prettier |
 
-## Roadmap
+## Self-hosting
 
-The roadmap lives in the issues, under [`roadmap: now`](https://github.com/CopilotKit/outpost/labels/roadmap%3A%20now), [`roadmap: next`](https://github.com/CopilotKit/outpost/labels/roadmap%3A%20next) and [`roadmap: later`](https://github.com/CopilotKit/outpost/labels/roadmap%3A%20later).
+Outpost runs as a set of small services that share one Postgres 16 database. Every app ships its own Dockerfile, so you deploy only the channels you need.
 
-Right now the focus is getting each channel into production, with a shadow-mode run before each one goes live. After that, it's better answers and proving it: wider source coverage, confidence scores we can trust, and real numbers on how the agent is doing.
+| Service       | Role                                             |
+| ------------- | ------------------------------------------------ |
+| `web`         | Dashboard, API and inbound email                 |
+| `worker`      | AI replies, SLA checks, syncs and scheduled jobs |
+| `discord-bot` | Discord support channels and threads             |
+| `slack-bot`   | Slack workspaces, over Socket Mode               |
+| `teams-bot`   | Microsoft Teams                                  |
+| `github-app`  | GitHub issues and discussions                    |
+| `linear-sync` | Two-way ticket sync with Linear                  |
+
+Start with `web` and `worker`, then add a service for each channel you want to support. Build any of them from the repo root:
+
+```bash
+docker build -f apps/web/Dockerfile -t outpost-web .
+docker build -f apps/worker/Dockerfile -t outpost-worker .
+```
+
+The [deployment guide](./docs/deployment.md) covers the rest: environment variables for each service, health checks, a step-by-step Railway setup, and running a staging environment in shadow mode. To tune the AI agent, see the [support agent guide](./docs/support-agent.md).
 
 ## Contributing
 
-Issues and pull requests are welcome. Before opening a PR, run:
+We welcome contributions of every size, from a typo fix to a new channel integration. Open an issue to report a bug or propose an idea, or send a pull request.
+
+Before you open a pull request, make sure everything passes:
 
 ```bash
 pnpm test && pnpm typecheck && pnpm lint
 ```
 
-Some things that make review go faster:
-
-- Tell us how you checked the change, not just what changed. A failing case you reproduced or a number you measured saves a round of questions.
-- Write tests that would fail if the code were wrong.
-- Run `next build` if you touched `apps/web`. Some mistakes pass the tests and only fail the build, like an App Router route exporting something other than an HTTP handler.
-- If this is your first PR here, a maintainer has to approve your CI run. If you see no checks yet, it's waiting on us, not you.
-
-The [contributing guide](./apps/docs/contributing/index.html) has more detail.
+The [contributing guide](./apps/docs/contributing/index.html) has more on how the project is organized and how reviews work.
 
 ## License
 
-[Elastic License 2.0](./LICENSE). You can read, change and self-host Outpost. You can't offer it to others as a hosted service. The LICENSE file has the exact terms.
+Outpost is licensed under the [Elastic License 2.0](./LICENSE). You're free to use, modify and self-host it. You may not offer it to others as a hosted or managed service.
