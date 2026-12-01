@@ -28,7 +28,10 @@ export async function POST(request: Request) {
         });
 
         if (!member || member.status !== 'INVITED') {
-            return NextResponse.json({ error: 'No pending invitation found for this member' }, { status: 404 });
+            return NextResponse.json(
+                { error: 'No pending invitation found for this member' },
+                { status: 404 },
+            );
         }
 
         const token = randomBytes(32).toString('hex');
@@ -73,7 +76,9 @@ export async function POST(request: Request) {
             });
 
             if (!emailResult.success) {
-                console.warn(`[INVITE] Failed to resend invite email to ${member.email}: ${emailResult.error}`);
+                console.warn(
+                    `[INVITE] Failed to resend invite email to ${member.email}: ${emailResult.error}`,
+                );
                 return NextResponse.json({ ...responseData, emailSent: false });
             }
         } catch (emailError) {

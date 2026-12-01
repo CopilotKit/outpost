@@ -22,13 +22,20 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Valid email is required' }, { status: 400 });
     }
 
-    const validRole = (role && ['ADMIN', 'MEMBER'].includes(role) ? role : 'MEMBER') as 'ADMIN' | 'MEMBER';
+    const validRole = (role && ['ADMIN', 'MEMBER'].includes(role) ? role : 'MEMBER') as
+        | 'ADMIN'
+        | 'MEMBER';
 
     try {
         // Check for existing member with this email
-        const existing = await prisma.teamMember.findUnique({ where: { email: email.trim().toLowerCase() } });
+        const existing = await prisma.teamMember.findUnique({
+            where: { email: email.trim().toLowerCase() },
+        });
         if (existing) {
-            return NextResponse.json({ error: 'A team member with this email already exists' }, { status: 409 });
+            return NextResponse.json(
+                { error: 'A team member with this email already exists' },
+                { status: 409 },
+            );
         }
 
         const inviterId = (session!.user as Record<string, unknown>).memberId as string;
@@ -93,7 +100,9 @@ export async function POST(request: Request) {
             });
 
             if (!emailResult.success) {
-                console.warn(`[INVITE] Failed to send invite email to ${email}: ${emailResult.error}`);
+                console.warn(
+                    `[INVITE] Failed to send invite email to ${email}: ${emailResult.error}`,
+                );
                 return NextResponse.json({ ...responseData, emailSent: false });
             }
         } catch (emailError) {
