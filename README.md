@@ -1,112 +1,101 @@
 # Outpost
 
-AI-powered support operations platform by CopilotKit. Outpost unifies customer support across Discord, GitHub, and the web into a single intelligent hub with AI-assisted ticket management, knowledge base search, and proactive customer engagement.
+**Open-source support operations for developer tools.**
 
-## Architecture
+Your users ask for help everywhere: Discord, Slack, Teams, GitHub, email, the web. Outpost brings every one of those conversations into a single inbox and answers them with an AI agent that does its research first, so your team spends its time on the questions that actually need a person.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        apps/web (Next.js)                       │
-│   Dashboard · Accounts · Tickets · Docs · Agents · Broadcasts  │
-├─────────────────────────────────────────────────────────────────┤
-│          apps/discord-bot          │     apps/github-app        │
-│   Slash commands · Thread mgmt    │  Issue/Discussion webhooks  │
-├──────────┬──────────┬─────────────┼────────────┬────────────────┤
-│  pkg/ai  │ pkg/queue│  pkg/shared │   pkg/db   │                │
-│ Pathfinder│ Postgres │  Types &    │   Prisma   │                │
-│ + OpenAI │ Job Queue│  Constants  │   Schema   │                │
-├──────────┴──────────┴─────────────┴────────────┘                │
-│                      PostgreSQL 16 + pgvector                    │
-└─────────────────────────────────────────────────────────────────┘
-```
+## Why Outpost
 
-## Quick Start
+**One inbox for every channel.** Each conversation becomes a ticket with its full history, no matter where it started. Replies go back to the same thread on the same platform, so your users never have to switch tools to get an answer.
+
+**Answers you can trust.** Before the agent replies, it searches your docs and source code, reads the exact version your user is running, and checks its draft against what it found. If it can't back up an answer, it doesn't guess. It hands the ticket to your team with the research already done.
+
+**Fewer wrong answers reach your users.** Every draft is checked for made-up APIs and scored for confidence by a second model. Anything that falls short goes to a person instead of going out.
+
+**Go live without the risk.** Shadow mode runs the full pipeline and saves each reply without posting it. You can see exactly how Outpost would answer real questions before you turn it on.
+
+**Fits the tools you already use.** Two-way sync with Linear keeps engineering in the loop. HubSpot sync keeps your customer accounts up to date. SLAs, broadcasts, team management and a docs knowledge base are built into the dashboard.
+
+**Simple to run.** Outpost needs Postgres and nothing else. There's no Redis and no separate message broker. The job queue runs on the same database as everything else.
+
+## Getting started
 
 ### Prerequisites
 
-- Node.js >= 24
-- pnpm >= 9
-- Docker (for local PostgreSQL)
+- Node.js 24 or later
+- pnpm 9 or later
+- Docker, for the local Postgres database
+- An [OpenAI API key](https://platform.openai.com/api-keys), for AI replies
 
-### Setup
+### Run it locally
 
 ```bash
-# Clone the repo
-git clone git@github.com:CopilotKit/outpost.git
+git clone https://github.com/CopilotKit/outpost.git
 cd outpost
-
-# Install dependencies
 pnpm install
 
-# Start PostgreSQL
 docker compose up -d
-
-# Set up environment
 cp .env.example .env
-# Edit .env with your values
+```
 
-# Generate Prisma client and push schema
+Open `.env`, set `OPENAI_API_KEY` and `NEXTAUTH_SECRET`, then set up the database and start everything:
+
+```bash
 pnpm db:generate
 pnpm db:push
-
-# Seed the database
-pnpm db:seed
-
-# Start development
 pnpm dev
 ```
 
-Set `OPENAI_API_KEY` for the default Luna support investigator, independent verifier, classifier, and sentiment analyzer. `ANTHROPIC_API_KEY` is only needed for the explicit Anthropic rollback or direct legacy generator. See [support-agent configuration](docs/support-agent.md).
+Open [http://localhost:3000/setup](http://localhost:3000/setup) to create your organization and your first admin account. If you'd rather start with demo data, run `pnpm db:seed` before you open the dashboard.
 
-### Key Commands
+To connect a channel, add its credentials to `.env`. Each variable in `.env.example` is labeled with the service that reads it.
 
-| Command          | Description                        |
-| ---------------- | ---------------------------------- |
-| `pnpm dev`       | Start all apps in development mode |
-| `pnpm build`     | Build all apps and packages        |
-| `pnpm lint`      | Lint all packages                  |
-| `pnpm typecheck` | Type-check all packages            |
-| `pnpm test`      | Run all tests                      |
-| `pnpm format`    | Format code with Prettier          |
+### Useful commands
 
-## Project Structure
+| Command          | What it does                      |
+| ---------------- | --------------------------------- |
+| `pnpm dev`       | Run every app in watch mode       |
+| `pnpm build`     | Build every app and package       |
+| `pnpm test`      | Run the test suite                |
+| `pnpm typecheck` | Type-check every package          |
+| `pnpm lint`      | Lint every package                |
+| `pnpm format`    | Format the codebase with Prettier |
 
-```
-outpost/
-├── apps/
-│   ├── web/              # Next.js web dashboard
-│   ├── discord-bot/      # Discord bot for support channels
-│   ├── github-app/       # GitHub App for issue/discussion tracking
-│   └── docs/             # Public documentation site
-├── packages/
-│   ├── ai/               # AI pipeline (Pathfinder + OpenAI)
-│   ├── db/               # Prisma schema and database client
-│   ├── queue/            # Postgres-based job queue
-│   └── shared/           # Shared types, constants, utilities
-├── docker-compose.yml    # Local PostgreSQL with pgvector
-└── turbo.json            # Turborepo pipeline config
-```
+## Self-hosting
 
-## Documentation
+Outpost runs as a set of small services that share one Postgres 16 database. Every app ships its own Dockerfile, so you deploy only the channels you need.
 
-The docs site lives in `apps/docs/` and is a static HTML site (no build step). To preview locally:
+| Service       | Role                                             |
+| ------------- | ------------------------------------------------ |
+| `web`         | Dashboard, API and inbound email                 |
+| `worker`      | AI replies, SLA checks, syncs and scheduled jobs |
+| `discord-bot` | Discord support channels and threads             |
+| `slack-bot`   | Slack workspaces, over Socket Mode               |
+| `teams-bot`   | Microsoft Teams                                  |
+| `github-app`  | GitHub issues and discussions                    |
+| `linear-sync` | Two-way ticket sync with Linear                  |
+
+Start with `web` and `worker`, then add a service for each channel you want to support. Build any of them from the repo root:
 
 ```bash
-cd apps/docs
-npx serve . -l 4000
+docker build -f apps/web/Dockerfile -t outpost-web .
+docker build -f apps/worker/Dockerfile -t outpost-worker .
 ```
 
-Then open http://localhost:4000.
+The [deployment guide](./docs/deployment.md) covers the rest: environment variables for each service, health checks, a step-by-step Railway setup, and running a staging environment in shadow mode. To tune the AI agent, see the [support agent guide](./docs/support-agent.md).
 
 ## Contributing
 
-1. Fork the repo and create a feature branch
-2. Make your changes with clear, descriptive commits (plain English, no conventional prefixes)
-3. Run `pnpm test && pnpm lint && pnpm typecheck` to verify
-4. Open a PR against `main`
+We welcome contributions of every size, from a typo fix to a new channel integration. Open an issue to report a bug or propose an idea, or send a pull request.
 
-See the [Contributing Guide](apps/docs/contributing/index.html) in the docs for full details.
+Before you open a pull request, make sure everything passes:
+
+```bash
+pnpm test && pnpm typecheck && pnpm lint
+```
+
+The [contributing guide](./apps/docs/contributing/index.html) has more on how the project is organized and how reviews work.
 
 ## License
 
-Licensed under the [Elastic License 2.0 (ELv2)](./LICENSE). See the LICENSE file for details.
+Outpost is licensed under the [Elastic License 2.0](./LICENSE). You're free to use, modify and self-host it. You may not offer it to others as a hosted or managed service.
