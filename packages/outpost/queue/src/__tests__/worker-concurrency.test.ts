@@ -494,6 +494,87 @@ describe('Worker health check — poll lifecycle', () => {
         await vi.advanceTimersByTimeAsync(0);
     });
 
+    it('keeps a timed-out handler visible until the handler itself settles', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        worker = new Worker({
+            pollIntervalMs: 100,
+            maxConcurrency: 1,
+            defaultTimeoutMs: 10,
+        });
+
+        let release: (() => void) | undefined;
+        const hung = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        worker.on(JobType.AI_RESPONSE, async () => {
+            await hung;
+            return { success: true };
+        });
+
+        mockPrismaJob.update.mockResolvedValue({});
+        mockPrisma.$queryRaw
+            .mockResolvedValueOnce([makeJobRow({ id: 'orphan-1' })])
+            .mockResolvedValue([]);
+
+        worker.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(worker.healthCheck().orphanedHandlerCount).toBe(0);
+
+        await vi.advanceTimersByTimeAsync(11);
+
+        // The race settled, so the slot is free and the retry can be scheduled,
+        // but the original handler is still consuming real work.
+        expect(worker.healthCheck().activeJobCount).toBe(0);
+        expect(worker.healthCheck().orphanedHandlerCount).toBe(1);
+        const messages = error.mock.calls.map((call: unknown[]) => String(call[0])).join('\n');
+        expect(messages).toContain('orphan-1');
+        expect(messages).toContain('AI_RESPONSE');
+        expect(messages).toContain('still running');
+
+        release?.();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(worker.healthCheck().orphanedHandlerCount).toBe(0);
+        error.mockRestore();
+    });
+
+    it('counts overlapping orphaned executions of the same job separately', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        worker = new Worker({
+            pollIntervalMs: 100,
+            maxConcurrency: 1,
+            defaultTimeoutMs: 10,
+        });
+
+        const releases: Array<() => void> = [];
+        worker.on(JobType.AI_RESPONSE, async () => {
+            await new Promise<void>((resolve) => releases.push(resolve));
+            return { success: true };
+        });
+
+        mockPrismaJob.update.mockResolvedValue({});
+        mockPrisma.$queryRaw
+            .mockResolvedValueOnce([makeJobRow({ id: 'retried-orphan', claimToken: 'claim-1' })])
+            .mockResolvedValueOnce([makeJobRow({ id: 'retried-orphan', claimToken: 'claim-2' })])
+            .mockResolvedValue([]);
+
+        worker.start();
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(11);
+        expect(worker.healthCheck().orphanedHandlerCount).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(11);
+        expect(worker.healthCheck().orphanedHandlerCount).toBe(2);
+
+        releases[0]?.();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(worker.healthCheck().orphanedHandlerCount).toBe(1);
+
+        releases[1]?.();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(worker.healthCheck().orphanedHandlerCount).toBe(0);
+        error.mockRestore();
+    });
+
     // Superseded poll chains must not clear the live chain's marker: a worker
     // whose only running poll is wedged would otherwise show a fresh completion
     // and answer 200 — a guard wrong in the reassuring direction.
