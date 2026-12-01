@@ -20,6 +20,10 @@
             "types": "./shared/dist/index.d.ts",
             "import": "./shared/dist/index.js"
         },
+        "./shared/source": {
+            "types": "./shared/src/index.ts",
+            "import": "./shared/src/index.ts"
+        },
         "./shared/platforms": {
             "types": "./shared/dist/platforms/index.d.ts",
             "import": "./shared/dist/platforms/index.js"
