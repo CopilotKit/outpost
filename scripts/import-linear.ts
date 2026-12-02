@@ -17,6 +17,7 @@ import {
     createLinearPriorityMap,
     createLinearLabelMapper,
 } from '../packages/outpost/shared/src/sync/index.js';
+import { generateTicketId } from '../packages/outpost/shared/src/utils.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -72,25 +73,44 @@ function parseArgs(argv: string[]): CliArgs {
     return args;
 }
 
-// ─── Display ID Generator ─────────────────────────────────────────────────
+// ─── Pagination ────────────────────────────────────────────────────────────
 
-let displayIdCounter = 0;
-
-async function nextDisplayId(prisma: PrismaClient): Promise<string> {
-    if (displayIdCounter === 0) {
-        const latest = await (prisma.ticket as { findFirst: (args: Record<string, unknown>) => Promise<{ displayId: string } | null> }).findFirst({
-            orderBy: { createdAt: 'desc' },
-            select: { displayId: true },
-        });
-        if (latest) {
-            const num = parseInt(latest.displayId.replace('TKT-', ''), 10);
-            displayIdCounter = isNaN(num) ? 1000 : num;
-        } else {
-            displayIdCounter = 1000;
-        }
+function requireAdvancingCursor(
+    pageInfo: { hasNextPage: boolean; endCursor?: string | null },
+    seenCursors: Set<string>,
+    context: string,
+): string | undefined {
+    if (!pageInfo.hasNextPage) return undefined;
+    if (!pageInfo.endCursor) {
+        throw new Error(`Linear returned hasNextPage=true without an endCursor ${context}`);
     }
-    displayIdCounter++;
-    return `TKT-${String(displayIdCounter).padStart(4, '0')}`;
+    if (seenCursors.has(pageInfo.endCursor)) {
+        throw new Error(`Linear returned a non-advancing endCursor ${context}`);
+    }
+    seenCursors.add(pageInfo.endCursor);
+    return pageInfo.endCursor;
+}
+
+async function fetchAllPages<T>(
+    fetchPage: (after?: string) => Promise<{
+        nodes: T[];
+        pageInfo: { hasNextPage: boolean; endCursor?: string | null };
+    }>,
+): Promise<T[]> {
+    const items: T[] = [];
+    const seenCursors = new Set<string>();
+    let after: string | undefined;
+
+    while (true) {
+        const page = await fetchPage(after);
+        items.push(...page.nodes);
+
+        const nextCursor = requireAdvancingCursor(page.pageInfo, seenCursors, 'while paginating');
+        if (nextCursor === undefined) {
+            return items;
+        }
+        after = nextCursor;
+    }
 }
 
 // ─── Import Logic ─────────────────────────────────────────────────────────
@@ -118,6 +138,7 @@ export async function importLinearIssues(
     // Paginate through all issues
     let hasMore = true;
     let afterCursor: string | undefined;
+    const seenIssueCursors = new Set<string>();
 
     while (hasMore) {
         const issuesPage = await linearClient.issues({
@@ -129,12 +150,16 @@ export async function importLinearIssues(
             after: afterCursor,
         });
 
+        const nextIssueCursor = requireAdvancingCursor(
+            issuesPage.pageInfo,
+            seenIssueCursors,
+            'while listing issues',
+        );
+
         for (const issue of issuesPage.nodes) {
             try {
                 // Check if this issue is already linked
-                const existingLink = await (prisma.ticketExternalLink as {
-                    findUnique: (args: Record<string, unknown>) => Promise<{ id: string; ticketId: string } | null>;
-                }).findUnique({
+                const existingLink = await prisma.ticketExternalLink.findUnique({
                     where: {
                         plugin_externalId: {
                             plugin: 'linear',
@@ -145,7 +170,9 @@ export async function importLinearIssues(
 
                 if (existingLink) {
                     report.skipped++;
-                    console.log(`  SKIP ${issue.identifier}: already linked to ${existingLink.ticketId}`);
+                    console.log(
+                        `  SKIP ${issue.identifier}: already linked to ${existingLink.ticketId}`,
+                    );
                     continue;
                 }
 
@@ -157,9 +184,7 @@ export async function importLinearIssues(
                     const url = attachment.url;
                     if (url && /github\.com\/.*\/(issues|pull)\/\d+/.test(url)) {
                         // Try to find an existing ticket linked to this GitHub URL
-                        const githubLink = await (prisma.ticketExternalLink as {
-                            findFirst: (args: Record<string, unknown>) => Promise<{ ticketId: string } | null>;
-                        }).findFirst({
+                        const githubLink = await prisma.ticketExternalLink.findFirst({
                             where: {
                                 plugin: 'github',
                                 externalUrl: url,
@@ -175,9 +200,7 @@ export async function importLinearIssues(
                 if (matchedTicketId) {
                     // Cross-reference match: link to existing ticket
                     if (!args.dryRun) {
-                        await (prisma.ticketExternalLink as {
-                            create: (args: Record<string, unknown>) => Promise<unknown>;
-                        }).create({
+                        await prisma.ticketExternalLink.create({
                             data: {
                                 ticketId: matchedTicketId,
                                 plugin: 'linear',
@@ -198,71 +221,111 @@ export async function importLinearIssues(
                 const outpostPriority = priorityMap.toOutpost(String(issue.priority));
 
                 // Resolve labels
-                const issueLabels = await issue.labels();
-                const labelNames = issueLabels.nodes.map((l: { name: string }) => l.name);
+                const issueLabels = await fetchAllPages((after) =>
+                    issue.labels({ first: 50, after }),
+                );
+                const labelNames = issueLabels.map((label) => label.name);
                 const outpostTags = labelMapper.toOutpost(labelNames);
 
                 if (args.dryRun) {
-                    console.log(`  DRY-RUN ${issue.identifier}: would create ticket (${outpostStatus}, ${outpostPriority})`);
+                    console.log(
+                        `  DRY-RUN ${issue.identifier}: would create ticket (${outpostStatus}, ${outpostPriority})`,
+                    );
                     report.created++;
                     continue;
                 }
 
-                // Create the Outpost ticket
-                const displayId = await nextDisplayId(prisma);
-                const ticket = await (prisma.ticket as {
-                    create: (args: Record<string, unknown>) => Promise<{ id: string }>;
-                }).create({
-                    data: {
-                        displayId,
-                        title: issue.title,
-                        description: issue.description ?? '',
-                        status: outpostStatus,
-                        priority: outpostPriority,
-                        type: 'OTHER',
-                        source: 'LINEAR',
-                        internalTracker: 'linear',
-                        internalId: issue.id,
-                        internalUrl: issue.url,
-                        additionalInfo: {
-                            linearIdentifier: issue.identifier,
-                            linearUrl: issue.url,
-                            tags: outpostTags,
-                        },
-                    },
-                });
-
-                // Create the external link
-                await (prisma.ticketExternalLink as {
-                    create: (args: Record<string, unknown>) => Promise<unknown>;
-                }).create({
-                    data: {
-                        ticketId: ticket.id,
-                        plugin: 'linear',
-                        externalId: issue.id,
-                        externalUrl: issue.url,
-                        metadata: { identifier: issue.identifier },
-                    },
-                });
-
-                // Import comments
-                const comments = await issue.comments();
-                for (const comment of comments.nodes) {
-                    const authorUser = await comment.user;
-                    await (prisma.message as {
-                        create: (args: Record<string, unknown>) => Promise<unknown>;
-                    }).create({
-                        data: {
-                            ticketId: ticket.id,
-                            author: authorUser?.name ?? 'Unknown',
-                            content: comment.body,
-                            type: 'USER',
-                        },
+                // Fetch every comment before opening the transaction, so network
+                // calls never keep a database write lock open.
+                const comments = await fetchAllPages((after) =>
+                    issue.comments({ first: 50, after }),
+                );
+                const commentRows: Array<{
+                    author: string;
+                    content: string;
+                    createdAt: Date;
+                }> = [];
+                const authorNames = new Map<string, string>();
+                for (const comment of comments) {
+                    let author = 'Unknown';
+                    if (comment.userId) {
+                        const cached = authorNames.get(comment.userId);
+                        if (cached !== undefined) {
+                            author = cached;
+                        } else {
+                            const authorUser = await comment.user;
+                            author = authorUser?.name ?? 'Unknown';
+                            authorNames.set(comment.userId, author);
+                        }
+                    } else {
+                        const authorUser = await comment.user;
+                        author = authorUser?.name ?? 'Unknown';
+                    }
+                    commentRows.push({
+                        author,
+                        content: comment.body,
+                        createdAt: comment.createdAt,
                     });
                 }
 
+                // Keep the ticket, its Linear link and its comments atomic. A
+                // failed link or comment write must not leave a ticket that a
+                // rerun would duplicate.
+                const displayId = generateTicketId();
+                await prisma.$transaction(
+                    async (tx) => {
+                        const ticket = await tx.ticket.create({
+                            data: {
+                                displayId,
+                                title: issue.title,
+                                description: issue.description ?? '',
+                                status: outpostStatus,
+                                priority: outpostPriority,
+                                type: 'OTHER',
+                                source: 'LINEAR',
+                                internalTracker: 'linear',
+                                internalId: issue.id,
+                                internalUrl: issue.url,
+                                createdAt: issue.createdAt,
+                                additionalInfo: {
+                                    linearIdentifier: issue.identifier,
+                                    linearUrl: issue.url,
+                                    tags: outpostTags,
+                                },
+                            },
+                        });
+
+                        await tx.ticketExternalLink.create({
+                            data: {
+                                ticketId: ticket.id,
+                                plugin: 'linear',
+                                externalId: issue.id,
+                                externalUrl: issue.url,
+                                metadata: { identifier: issue.identifier },
+                            },
+                        });
+
+                        if (commentRows.length > 0) {
+                            await tx.message.createMany({
+                                data: commentRows.map((row) => ({
+                                    ticketId: ticket.id,
+                                    author: row.author,
+                                    content: row.content,
+                                    type: 'USER' as const,
+                                    createdAt: row.createdAt,
+                                })),
+                            });
+                        }
+                    },
+                    // Long threads are the reason this importer exists. Keep the
+                    // atomic write comfortably above Prisma's five-second default.
+                    { timeout: 30_000 },
+                );
+
                 report.created++;
-                console.log(`  CREATE ${issue.identifier} → ${displayId} (${comments.nodes.length} comments)`);
+                console.log(
+                    `  CREATE ${issue.identifier} → ${displayId} (${commentRows.length} comments)`,
+                );
             } catch (err) {
                 const message = err instanceof Error ? err.message : String(err);
                 report.failed++;
@@ -275,7 +338,7 @@ export async function importLinearIssues(
         }
 
         hasMore = issuesPage.pageInfo.hasNextPage;
-        afterCursor = issuesPage.pageInfo.endCursor;
+        afterCursor = nextIssueCursor;
     }
 
     return report;
@@ -287,7 +350,9 @@ async function main(): Promise<void> {
     const args = parseArgs(process.argv);
 
     if (!args.teamId) {
-        console.error('Usage: npx tsx scripts/import-linear.ts --team-id <TEAM_ID> [--dry-run] [--since DATE]');
+        console.error(
+            'Usage: npx tsx scripts/import-linear.ts --team-id <TEAM_ID> [--dry-run] [--since DATE]',
+        );
         process.exit(1);
     }
 
@@ -331,7 +396,8 @@ async function main(): Promise<void> {
 }
 
 // Only run when executed directly (not when imported by tests)
-const isDirectRun = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/.*\//, ''));
+const isDirectRun =
+    process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/.*\//, ''));
 if (isDirectRun) {
     main().catch((err) => {
         console.error('Fatal error:', err);
