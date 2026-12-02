@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
-import { CheckCircle, XCircle, AlertTriangle, Clock } from 'lucide-react';
+import { CheckCircle, XCircle, AlertTriangle, Clock, MinusCircle } from 'lucide-react';
 import type { SyncEvent, SyncEventStatus } from '@/lib/mock-sync';
 
 interface SyncEventLogProps {
@@ -21,6 +21,7 @@ const statusIcons: Record<SyncEventStatus, typeof CheckCircle> = {
     failed: XCircle,
     conflict: AlertTriangle,
     pending: Clock,
+    skipped: MinusCircle,
 };
 
 const statusColors: Record<SyncEventStatus, string> = {
@@ -28,6 +29,7 @@ const statusColors: Record<SyncEventStatus, string> = {
     failed: 'text-red-400',
     conflict: 'text-amber-400',
     pending: 'text-blue-400',
+    skipped: 'text-muted-foreground',
 };
 
 const statusLabels: Record<SyncEventStatus, string> = {
@@ -35,6 +37,7 @@ const statusLabels: Record<SyncEventStatus, string> = {
     failed: 'Failed',
     conflict: 'Conflict',
     pending: 'Pending',
+    skipped: 'Skipped',
 };
 
 export function SyncEventLog({ events, onFilterChange }: SyncEventLogProps) {
@@ -47,7 +50,10 @@ export function SyncEventLog({ events, onFilterChange }: SyncEventLogProps) {
     }
 
     return (
-        <div data-testid="sync-event-log" className="rounded-xl border border-border bg-card overflow-hidden">
+        <div
+            data-testid="sync-event-log"
+            className="rounded-xl border border-border bg-card overflow-hidden"
+        >
             {/* Filters */}
             <div className="border-b border-border px-5 py-3 flex flex-wrap items-center gap-3">
                 <span className="text-sm font-semibold text-foreground">Audit Log</span>
@@ -74,6 +80,7 @@ export function SyncEventLog({ events, onFilterChange }: SyncEventLogProps) {
                         <option value="failed">Failed</option>
                         <option value="conflict">Conflict</option>
                         <option value="pending">Pending</option>
+                        <option value="skipped">Skipped</option>
                     </select>
                 </div>
             </div>
@@ -88,13 +95,17 @@ export function SyncEventLog({ events, onFilterChange }: SyncEventLogProps) {
                             <th className="px-5 py-2 text-left font-medium">Target</th>
                             <th className="px-5 py-2 text-left font-medium">Ticket</th>
                             <th className="px-5 py-2 text-left font-medium">Action</th>
+                            <th className="px-5 py-2 text-left font-medium">Details</th>
                             <th className="px-5 py-2 text-left font-medium">Time</th>
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
                         {events.length === 0 && (
                             <tr>
-                                <td colSpan={6} className="px-5 py-8 text-center text-muted-foreground">
+                                <td
+                                    colSpan={7}
+                                    className="px-5 py-8 text-center text-muted-foreground"
+                                >
                                     No sync events found.
                                 </td>
                             </tr>
@@ -102,19 +113,44 @@ export function SyncEventLog({ events, onFilterChange }: SyncEventLogProps) {
                         {events.map((event) => {
                             const StatusIcon = statusIcons[event.status];
                             return (
-                                <tr key={event.id} data-testid={`event-row-${event.id}`} className="hover:bg-muted/30">
+                                <tr
+                                    key={event.id}
+                                    data-testid={`event-row-${event.id}`}
+                                    className="hover:bg-muted/30"
+                                >
                                     <td className="px-5 py-2.5">
                                         <div className="flex items-center gap-1.5">
-                                            <StatusIcon className={cn('h-3.5 w-3.5', statusColors[event.status])} />
-                                            <span className={cn('text-xs', statusColors[event.status])}>
+                                            <StatusIcon
+                                                className={cn(
+                                                    'h-3.5 w-3.5',
+                                                    statusColors[event.status],
+                                                )}
+                                            />
+                                            <span
+                                                className={cn(
+                                                    'text-xs',
+                                                    statusColors[event.status],
+                                                )}
+                                            >
                                                 {statusLabels[event.status]}
                                             </span>
                                         </div>
                                     </td>
-                                    <td className="px-5 py-2.5 capitalize text-foreground">{event.sourcePlugin}</td>
-                                    <td className="px-5 py-2.5 capitalize text-foreground">{event.targetPlugin}</td>
-                                    <td className="px-5 py-2.5 font-mono text-foreground">{event.ticketId}</td>
-                                    <td className="px-5 py-2.5 text-muted-foreground">{event.action.replace('_', ' ')}</td>
+                                    <td className="px-5 py-2.5 capitalize text-foreground">
+                                        {event.sourcePlugin}
+                                    </td>
+                                    <td className="px-5 py-2.5 capitalize text-foreground">
+                                        {event.targetPlugin}
+                                    </td>
+                                    <td className="px-5 py-2.5 font-mono text-foreground">
+                                        {event.ticketId}
+                                    </td>
+                                    <td className="px-5 py-2.5 text-muted-foreground">
+                                        {event.action.replace('_', ' ')}
+                                    </td>
+                                    <td className="px-5 py-2.5 text-xs text-muted-foreground">
+                                        {event.skipReason ?? event.errorMessage}
+                                    </td>
                                     <td className="px-5 py-2.5 text-muted-foreground">
                                         {new Date(event.createdAt).toLocaleString()}
                                     </td>

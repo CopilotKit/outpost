@@ -194,8 +194,14 @@ describe('LinearAdapter', () => {
                 const link = makeLink();
                 const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-                await adapter.pushStatusChange(link, status);
+                const result = await adapter.pushStatusChange(link, status);
 
+                expect(result).toMatchObject({
+                    skipped: true,
+                    reason: expect.stringContaining(
+                        `No Linear state mapped for Outpost status "${status}"`,
+                    ),
+                });
                 expect(client.issue).not.toHaveBeenCalled();
                 expect(warn).toHaveBeenCalledWith(expect.stringContaining(status));
 
@@ -287,6 +293,45 @@ describe('LinearAdapter', () => {
             await adapter.pushPriority(link, TicketPriority.MEDIUM);
 
             expect(mockUpdate).toHaveBeenCalledWith({ priority: 3 });
+        });
+    });
+
+    describe('pushAssignee', () => {
+        it('returns a skipped outcome when no identity mapping exists', async () => {
+            const { adapter, client, identityMapper } = makeAdapter();
+            const resolveByMemberId = vi.fn().mockResolvedValue(null);
+            Object.assign(identityMapper, { resolveByMemberId });
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const member = { id: 'tm-2', name: 'Bob', email: 'bob@example.com' };
+
+            const result = await adapter.pushAssignee(makeLink(), member);
+
+            expect(result).toEqual({
+                skipped: true,
+                reason: 'No Linear identity mapped for Outpost member "tm-2".',
+            });
+            expect(resolveByMemberId).toHaveBeenCalledWith('linear', 'tm-2');
+            expect(client.issue).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('No Linear identity mapped'));
+            warn.mockRestore();
+        });
+
+        it('updates the issue when an identity mapping exists', async () => {
+            const { adapter, client, identityMapper } = makeAdapter();
+            Object.assign(identityMapper, {
+                resolveByMemberId: vi.fn().mockResolvedValue({ externalId: 'linear-user-2' }),
+            });
+
+            await expect(
+                adapter.pushAssignee(makeLink(), {
+                    id: 'tm-2',
+                    name: 'Bob',
+                    email: 'bob@example.com',
+                }),
+            ).resolves.toBeUndefined();
+
+            const issue = await client.issue('lin-issue-1');
+            expect(issue.update).toHaveBeenCalledWith({ assigneeId: 'linear-user-2' });
         });
     });
 

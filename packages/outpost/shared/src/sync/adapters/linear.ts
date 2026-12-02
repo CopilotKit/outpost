@@ -15,6 +15,8 @@ import type {
     TicketExternalLinkRef,
     TeamMemberRef,
     TicketChangeAction,
+    PushOutcome,
+    PushSkip,
 } from '../types.js';
 import type { StatusMap } from '../status-map.js';
 import type { PriorityMap } from '../priority-map.js';
@@ -225,7 +227,10 @@ export class LinearAdapter implements InternalTracker {
         return issue.id;
     }
 
-    async pushStatusChange(link: TicketExternalLinkRef, status: TicketStatus): Promise<void> {
+    async pushStatusChange(
+        link: TicketExternalLinkRef,
+        status: TicketStatus,
+    ): Promise<PushOutcome> {
         // Refuse to guess. StatusMap.fromOutpost falls back to the FIRST entry of
         // its config for any Outpost status with no reverse mapping, and
         // createLinearStatusMap covers four of TicketStatus's six values — so
@@ -240,12 +245,13 @@ export class LinearAdapter implements InternalTracker {
         // configuration gap, not a transient fault, so retrying to the DLQ would
         // just be noise. Add a mapping on /sync/mappings to make it push.
         if (!this.statusMap.hasOutpost(status)) {
+            const reason =
+                `No Linear state mapped for Outpost status "${status}". ` +
+                `Add a mapping on /sync/mappings so this status can sync.`;
             console.warn(
-                `[LinearAdapter] No Linear state mapped for Outpost status "${status}" — ` +
-                    `skipping status push for issue ${link.externalId}. Add a mapping on ` +
-                    `/sync/mappings so this status can sync.`,
+                `[LinearAdapter] ${reason} Skipping status push for issue ${link.externalId}.`,
             );
-            return;
+            return { skipped: true, reason } satisfies PushSkip;
         }
 
         const stateName = this.mapStatusFromOutpost(status);
@@ -258,27 +264,33 @@ export class LinearAdapter implements InternalTracker {
         await issue.update({ stateId });
     }
 
-    async pushAssignee(link: TicketExternalLinkRef, member: TeamMemberRef): Promise<void> {
+    async pushAssignee(link: TicketExternalLinkRef, member: TeamMemberRef): Promise<PushOutcome> {
         // Resolve the Outpost member ID to a Linear user ID via identity mapping.
         // resolveByMemberId looks up by memberId (Outpost UUID) and returns the
         // externalId (Linear user ID).
         const identity = await this.identityMapper.resolveByMemberId('linear', member.id);
         if (!identity) {
-            // No identity mapping — skip silently
-            return;
+            const reason = `No Linear identity mapped for Outpost member "${member.id}".`;
+            console.warn(
+                `[LinearAdapter] ${reason} Skipping assignee push for issue ${link.externalId}.`,
+            );
+            return { skipped: true, reason } satisfies PushSkip;
         }
 
         const issue = await this.client.issue(link.externalId);
         await issue.update({ assigneeId: identity.externalId });
     }
 
-    async pushPriority(link: TicketExternalLinkRef, priority: TicketPriority): Promise<void> {
+    async pushPriority(
+        link: TicketExternalLinkRef,
+        priority: TicketPriority,
+    ): Promise<PushOutcome> {
         const priorityNumber = this.outpostPriorityToLinearNumber(priority);
         const issue = await this.client.issue(link.externalId);
         await issue.update({ priority: priorityNumber });
     }
 
-    async pushComment(link: TicketExternalLinkRef, message: string): Promise<void> {
+    async pushComment(link: TicketExternalLinkRef, message: string): Promise<PushOutcome> {
         const result = await this.client.createComment({
             issueId: link.externalId,
             body: message,
@@ -289,7 +301,7 @@ export class LinearAdapter implements InternalTracker {
         }
     }
 
-    async pushLabels(link: TicketExternalLinkRef, labels: string[]): Promise<void> {
+    async pushLabels(link: TicketExternalLinkRef, labels: string[]): Promise<PushOutcome> {
         const externalLabels = this.labelMapper.fromOutpost(labels);
         const labelIds = await this.resolveLabelIds(externalLabels);
 

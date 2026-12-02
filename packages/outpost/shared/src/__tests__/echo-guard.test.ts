@@ -54,13 +54,26 @@ describe('EchoGuard', () => {
             expect(deps.prisma.syncEvent.findFirst).toHaveBeenCalledWith({
                 where: {
                     entityId: 'tkt-1',
-                    sourcePlugin: 'github',      // reverse: target becomes source
-                    targetPlugin: 'linear',       // reverse: source becomes target
+                    sourcePlugin: 'github', // reverse: target becomes source
+                    targetPlugin: 'linear', // reverse: source becomes target
                     payloadHash: 'hash123',
                     createdAt: { gte: expect.any(Date) },
+                    // Failed and skipped pushes made no external change, so they
+                    // cannot produce an echo.
+                    status: { notIn: ['failure', 'skipped'] },
                 },
                 orderBy: { createdAt: 'desc' },
             });
+        });
+
+        it('ignores failed and skipped events, which never reached the other system', async () => {
+            // These events are recorded in the same table. If the echo lookup
+            // matched them, the real inbound change would be dropped as a
+            // bounce-back of a push that never happened.
+            await guard.shouldSync('linear', 'github', 'tkt-1', 'hash123');
+
+            const callArgs = vi.mocked(deps.prisma.syncEvent.findFirst).mock.calls[0][0];
+            expect(callArgs.where.status).toEqual({ notIn: ['failure', 'skipped'] });
         });
 
         it('respects the configured echo window', async () => {
@@ -80,7 +93,12 @@ describe('EchoGuard', () => {
     describe('recordSync', () => {
         it('creates a success SyncEvent', async () => {
             await guard.recordSync(
-                'linear', 'github', 'tkt-1', 'status_change', 'hash123', 'success',
+                'linear',
+                'github',
+                'tkt-1',
+                'status_change',
+                'hash123',
+                'success',
             );
 
             expect(deps.prisma.syncEvent.create).toHaveBeenCalledWith({
@@ -99,7 +117,13 @@ describe('EchoGuard', () => {
 
         it('creates a failure SyncEvent with error message', async () => {
             await guard.recordSync(
-                'linear', 'github', 'tkt-1', 'comment', 'hash456', 'failure', 'API timeout',
+                'linear',
+                'github',
+                'tkt-1',
+                'comment',
+                'hash456',
+                'failure',
+                'API timeout',
             );
 
             expect(deps.prisma.syncEvent.create).toHaveBeenCalledWith({
@@ -110,9 +134,35 @@ describe('EchoGuard', () => {
             });
         });
 
+        it('creates a skipped SyncEvent with its reason', async () => {
+            await guard.recordSync(
+                'outpost',
+                'linear',
+                'tkt-1',
+                'status_change',
+                'hash999',
+                'skipped',
+                'No Linear state mapped for WAITING_ON_TEAM',
+            );
+
+            expect(deps.prisma.syncEvent.create).toHaveBeenCalledWith({
+                data: expect.objectContaining({
+                    sourcePlugin: 'outpost',
+                    targetPlugin: 'linear',
+                    status: 'skipped',
+                    error: 'No Linear state mapped for WAITING_ON_TEAM',
+                }),
+            });
+        });
+
         it('creates a conflict SyncEvent', async () => {
             await guard.recordSync(
-                'linear', 'github', 'tkt-1', 'status_change', 'hash789', 'conflict',
+                'linear',
+                'github',
+                'tkt-1',
+                'status_change',
+                'hash789',
+                'conflict',
             );
 
             expect(deps.prisma.syncEvent.create).toHaveBeenCalledWith({
@@ -125,14 +175,30 @@ describe('EchoGuard', () => {
 
     describe('computeHash', () => {
         it('produces deterministic hashes for the same input', () => {
-            const h1 = EchoGuard.computeHash({ entityId: 'tkt-1', action: 'status_change', status: 'OPEN' });
-            const h2 = EchoGuard.computeHash({ entityId: 'tkt-1', action: 'status_change', status: 'OPEN' });
+            const h1 = EchoGuard.computeHash({
+                entityId: 'tkt-1',
+                action: 'status_change',
+                status: 'OPEN',
+            });
+            const h2 = EchoGuard.computeHash({
+                entityId: 'tkt-1',
+                action: 'status_change',
+                status: 'OPEN',
+            });
             expect(h1).toBe(h2);
         });
 
         it('produces different hashes for different inputs', () => {
-            const h1 = EchoGuard.computeHash({ entityId: 'tkt-1', action: 'status_change', status: 'OPEN' });
-            const h2 = EchoGuard.computeHash({ entityId: 'tkt-1', action: 'status_change', status: 'CLOSED' });
+            const h1 = EchoGuard.computeHash({
+                entityId: 'tkt-1',
+                action: 'status_change',
+                status: 'OPEN',
+            });
+            const h2 = EchoGuard.computeHash({
+                entityId: 'tkt-1',
+                action: 'status_change',
+                status: 'CLOSED',
+            });
             expect(h1).not.toBe(h2);
         });
 
