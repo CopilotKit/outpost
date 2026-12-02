@@ -4,14 +4,14 @@ import { TicketSource, buildTicketSourceId, truncate } from '@copilotkit/outpost
 import type { ThreadChannel, Message } from 'discord.js';
 
 /**
- * Shadow mode allows Outpost to run alongside Orca without double-posting.
+ * Shadow mode lets Outpost run against a live server without posting replies.
  *
  * When SHADOW_MODE=true:
  *   - Tickets are created in the Outpost DB as normal
  *   - AI responses are generated but NOT posted to Discord
- *   - Shadow responses are logged for quality comparison against Orca
+ *   - Shadow responses are logged so their quality can be reviewed
  *
- * This enables a parallel-run validation period before full cutover.
+ * Use it to validate responses on a server before Outpost answers there.
  */
 export function isShadowMode(): boolean {
     return process.env.SHADOW_MODE === 'true';
@@ -48,7 +48,7 @@ export async function logShadowResponse(response: ShadowResponse): Promise<void>
 
     console.log(
         `[Shadow Mode] Logged response for ticket ${response.ticketId} ` +
-        `(${response.responseTimeMs}ms)`,
+            `(${response.responseTimeMs}ms)`,
     );
 }
 
@@ -115,10 +115,7 @@ export async function handleShadowThreadCreate(
 
         return ticket.id;
     } catch (error) {
-        console.error(
-            `[Shadow Mode] Failed to create ticket for thread ${thread.id}:`,
-            error,
-        );
+        console.error(`[Shadow Mode] Failed to create ticket for thread ${thread.id}:`, error);
         return null;
     }
 }
