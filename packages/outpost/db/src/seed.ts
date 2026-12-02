@@ -1,9 +1,15 @@
-import { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '@prisma/client';
 import { hashPassword } from '@copilotkit/outpost/shared';
 
-const prisma = new PrismaClient();
-
-async function main() {
+/**
+ * Seed the database with the demo dataset.
+ *
+ * The client is a parameter so a caller can seed with the Prisma instance it
+ * already holds — `POST /api/admin/reset` passes its own — instead of this
+ * module creating a second connection. The CLI entry point lives in
+ * `seed-cli.ts` so importing this file never seeds anything by itself.
+ */
+export async function seed(prisma: PrismaClient) {
     console.log('Seeding database...');
 
     // Hash the dev password once, reuse for all seed team members
@@ -526,13 +532,3 @@ async function main() {
     console.log(`  - ${slaData.length} SLA configs`);
     console.log(`  - 3 agents`);
 }
-
-main()
-    .then(async () => {
-        await prisma.$disconnect();
-    })
-    .catch(async (e) => {
-        console.error(e);
-        await prisma.$disconnect();
-        process.exit(1);
-    });
