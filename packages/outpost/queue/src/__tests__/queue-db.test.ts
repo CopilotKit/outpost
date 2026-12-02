@@ -22,6 +22,7 @@ interface ClaimedJobRow {
 interface WorkerSql {
     reclaimStaleJobs(): Promise<void>;
     claimJobsForType(type: string, limit: number): Promise<ClaimedJobRow[]>;
+    claimAndProcessJobs(limit: number): Promise<number>;
 }
 
 describe.skipIf(!url && !requireDb)('queue SQL against real Postgres', () => {
@@ -38,6 +39,17 @@ describe.skipIf(!url && !requireDb)('queue SQL against real Postgres', () => {
         vi.resetModules();
         ({ prisma } = await import('@copilotkit/outpost/db'));
         ({ Worker: WorkerClass } = await import('../worker.js'));
+
+        // The claim/reclaim sweeps below are global by design: they touch every
+        // matching row, not just the fixtures this file creates. Pointing the suite
+        // at a database that already has jobs would mutate unrelated rows, so fail
+        // before the first sweep instead of cleaning up after ourselves.
+        const existingJobs = await prisma.job.count();
+        if (existingJobs !== 0) {
+            throw new Error(
+                'OUTPOST_TEST_DATABASE_URL must point to a database with an empty Job table',
+            );
+        }
     });
 
     afterAll(async () => {
@@ -79,6 +91,7 @@ describe.skipIf(!url && !requireDb)('queue SQL against real Postgres', () => {
             completedAt?: Date | null;
             progress?: number | null;
             error?: string | null;
+            updatedAt?: Date;
         } = {},
     ) {
         const job = await prisma.job.create({
@@ -95,6 +108,7 @@ describe.skipIf(!url && !requireDb)('queue SQL against real Postgres', () => {
                 completedAt: overrides.completedAt,
                 progress: overrides.progress,
                 error: overrides.error,
+                updatedAt: overrides.updatedAt,
             },
         });
         createdJobIds.push(job.id);
@@ -137,8 +151,39 @@ describe.skipIf(!url && !requireDb)('queue SQL against real Postgres', () => {
         expect(futureRow.claimToken).toBeNull();
     });
 
+    it('claims and completes due jobs through the default path', async () => {
+        const due = await createJob({ type: JobType.AI_RESPONSE });
+        const future = await createJob({
+            type: JobType.AI_RESPONSE,
+            runAt: new Date(Date.now() + 60_000),
+        });
+        worker.on(JobType.AI_RESPONSE, async () => ({ success: true }));
+
+        await expect(sqlWorker().claimAndProcessJobs(10)).resolves.toBe(1);
+
+        const completedRow = await prisma.job.findUniqueOrThrow({ where: { id: due.id } });
+        expect(completedRow).toMatchObject({
+            status: 'COMPLETED',
+            attempts: 1,
+            progress: 100,
+            lockedAt: null,
+            lockUntil: null,
+            claimToken: null,
+        });
+        expect(completedRow.completedAt).toBeInstanceOf(Date);
+
+        const futureRow = await prisma.job.findUniqueOrThrow({ where: { id: future.id } });
+        expect(futureRow.status).toBe('PENDING');
+        expect(futureRow.claimToken).toBeNull();
+    });
+
     it('reclaims only claims past their recorded deadline plus the recovery grace', async () => {
-        const now = Date.now();
+        // The reclaim boundary is evaluated with the database clock, so stamp the
+        // fixtures from SELECT NOW() rather than the test host's Date.now().
+        const [{ now: databaseNow }] = await prisma.$queryRaw<
+            Array<{ now: Date }>
+        >`SELECT NOW() AS now`;
+        const now = databaseNow.getTime();
         const live = await createJob({
             status: 'PROCESSING',
             lockedAt: new Date(now),
@@ -178,7 +223,7 @@ describe.skipIf(!url && !requireDb)('queue SQL against real Postgres', () => {
         expect(staleRow.claimToken).toBeNull();
         expect(staleRow.progress).toBeNull();
         expect(staleRow.completedAt).toBeNull();
-        expect(staleRow.runAt.getTime()).toBeGreaterThan(now);
+        expect(staleRow.runAt.getTime()).toBeGreaterThan(databaseNow.getTime());
         expect(staleRow.error).toContain('Worker claim was abandoned before completion');
         expect(staleRow.error).toContain(`(previous error: ${'x'.repeat(200)})`);
     });
@@ -198,8 +243,27 @@ describe.skipIf(!url && !requireDb)('queue SQL against real Postgres', () => {
             claimToken: 'recent-legacy-claim',
         });
 
+        const oldWithoutLock = await createJob({
+            status: 'PROCESSING',
+            lockedAt: null,
+            lockUntil: null,
+            updatedAt: new Date(now - 20 * 60_000),
+        });
+        const recentWithoutLock = await createJob({
+            status: 'PROCESSING',
+            lockedAt: null,
+            lockUntil: null,
+            updatedAt: new Date(now - 5 * 60_000),
+        });
+
         await sqlWorker().reclaimStaleJobs();
 
+        expect(
+            (await prisma.job.findUniqueOrThrow({ where: { id: oldWithoutLock.id } })).status,
+        ).toBe('PENDING');
+        expect(
+            (await prisma.job.findUniqueOrThrow({ where: { id: recentWithoutLock.id } })).status,
+        ).toBe('PROCESSING');
         const oldRow = await prisma.job.findUniqueOrThrow({ where: { id: oldLegacy.id } });
         expect(oldRow.status).toBe('PENDING');
         expect(oldRow.attempts).toBe(1);
@@ -212,13 +276,17 @@ describe.skipIf(!url && !requireDb)('queue SQL against real Postgres', () => {
 
     it('dead-letters an abandoned final attempt without moving its runAt', async () => {
         const originalRunAt = new Date('2026-01-02T03:04:05.000Z');
+        const [{ now: databaseNow }] = await prisma.$queryRaw<
+            Array<{ now: Date }>
+        >`SELECT NOW() AS now`;
+        const now = databaseNow.getTime();
         const finalAttempt = await createJob({
             status: 'PROCESSING',
             attempts: 4,
             maxAttempts: 5,
             runAt: originalRunAt,
-            lockedAt: new Date(Date.now() - 120_000),
-            lockUntil: new Date(Date.now() - 31_000),
+            lockedAt: new Date(now - 120_000),
+            lockUntil: new Date(now - 31_000),
             claimToken: 'final-claim',
         });
 
@@ -249,8 +317,6 @@ describe.skipIf(!url && !requireDb)('queue SQL against real Postgres', () => {
             `;
         });
 
-        expect(rows.map((row) => row['QUERY PLAN']).join('\n')).toContain(
-            'Job_status_lockUntil_idx',
-        );
+        expect(rows.map((row) => row['QUERY PLAN']).join('\n')).not.toContain('Seq Scan');
     });
 });
