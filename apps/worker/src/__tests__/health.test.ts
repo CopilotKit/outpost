@@ -437,6 +437,13 @@ describe('resolvePort', () => {
         expect(resolvePort({})).toMatchObject({ port: 3005, source: 'default' });
     });
 
+    it('warns when a platform PORT differs from the authoritative HEALTH_PORT', () => {
+        const resolved = resolvePort({ PORT: '8080', HEALTH_PORT: '3005' });
+
+        expect(resolved).toMatchObject({ port: 3005, source: 'HEALTH_PORT', fatal: false });
+        expect(resolved.warning).toContain('platform target port');
+    });
+
     it('falls through an empty HEALTH_PORT to PORT', () => {
         expect(resolvePort({ HEALTH_PORT: '', PORT: '8080' })).toMatchObject({
             port: 8080,

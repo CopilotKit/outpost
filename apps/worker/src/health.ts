@@ -223,6 +223,21 @@ export function resolvePort(
         // OS-assigned ephemeral port, so the server comes up somewhere nothing
         // probes and logs a confident "listening on port 0".
         if (numeric && parsed >= 1 && parsed <= 65535) {
+            const alternateName = source === 'HEALTH_PORT' ? 'PORT' : 'HEALTH_PORT';
+            const alternate = source === 'HEALTH_PORT' ? env.PORT : env.HEALTH_PORT;
+            if (alternate !== undefined && /^\d+$/.test(alternate)) {
+                const alternatePort = Number(alternate);
+                if (alternatePort !== parsed) {
+                    return {
+                        port: parsed,
+                        source,
+                        warning:
+                            `${alternateName}=${alternate} differs from ${source}=${raw}; ` +
+                            `configure the platform target port to use ${source}`,
+                        fatal: false,
+                    };
+                }
+            }
             return { port: parsed, source, warning: null, fatal: false };
         }
 

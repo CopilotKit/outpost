@@ -55,7 +55,6 @@ RUN npm install --prefix /opt/prisma --no-save prisma@6.19.3
 
 USER outpost
 ENV NODE_ENV=production
-ENV HEALTH_PORT=3005
 EXPOSE 3005
 
 # start-period covers the whole pre-listen window, which is now two full prisma CLI
