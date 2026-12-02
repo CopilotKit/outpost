@@ -211,6 +211,27 @@ describe('template persistence and preview (outpost#226)', () => {
             expect(mockOverrideUpsert).not.toHaveBeenCalled();
         });
 
+        it('requires the accept link in invitation templates', async () => {
+            const res = await putTemplate(
+                jsonRequest({ subject: 'Invitation', body: 'You are invited' }),
+                routeParams('invite'),
+            );
+
+            expect(res.status).toBe(400);
+            expect((await res.json()).error).toMatch(/accept link.*required/i);
+            expect(mockOverrideUpsert).not.toHaveBeenCalled();
+        });
+
+        it('accepts an invitation template containing the accept link', async () => {
+            const res = await putTemplate(
+                jsonRequest({ subject: 'Invitation', body: 'Accept: {{invite.url}}' }),
+                routeParams('invite'),
+            );
+
+            expect(res.status).toBe(200);
+            expect(mockOverrideUpsert).toHaveBeenCalledTimes(1);
+        });
+
         it('rejects an oversized body', async () => {
             const res = await putTemplate(
                 jsonRequest({ subject: 's', body: 'x'.repeat(100_001) }),

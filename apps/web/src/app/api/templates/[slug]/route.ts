@@ -113,6 +113,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
         return NextResponse.json({ error: 'Template not found' }, { status: 404 });
     }
 
+    if (slug === 'invite' && !templateBody.includes('{{invite.url}}')) {
+        return NextResponse.json(
+            { error: 'The invitation accept link {{invite.url}} is required in the body' },
+            { status: 400 },
+        );
+    }
+
     // Falls back to the member id: the session callback always sets one, so an absent
     // email should not cost us the audit trail on a security-relevant screen.
     const user = session.user as Record<string, unknown> | undefined;
