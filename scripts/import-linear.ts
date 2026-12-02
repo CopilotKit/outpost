@@ -12,11 +12,12 @@
 
 import { LinearClient } from '@linear/sdk';
 import { PrismaClient } from '@prisma/client';
+// Source-only subpath for tsx and vitest; runtime packages import @copilotkit/outpost/shared.
 import {
     createLinearStatusMap,
     createLinearPriorityMap,
     createLinearLabelMapper,
-} from '@copilotkit/outpost/shared/source';
+} from '@copilotkit/outpost/shared/source/sync';
 
 // ─── Types ────────────────────────────────────────────────────────────────
 

@@ -20,9 +20,9 @@
             "types": "./shared/dist/index.d.ts",
             "import": "./shared/dist/index.js"
         },
-        "./shared/source": {
-            "types": "./shared/src/index.ts",
-            "import": "./shared/src/index.ts"
+        "./shared/source/sync": {
+            "types": "./shared/src/sync/index.ts",
+            "import": "./shared/src/sync/index.ts"
         },
         "./shared/platforms": {
             "types": "./shared/dist/platforms/index.d.ts",
