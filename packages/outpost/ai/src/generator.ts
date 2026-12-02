@@ -156,6 +156,14 @@ export function extractResponseText(content: Anthropic.ContentBlock[]): string {
         .join('\n\n');
 }
 
+/** A completed model stream produced no publishable text. */
+export class EmptyModelResponseError extends Error {
+    constructor(message = 'Model response contained no usable text') {
+        super(message);
+        this.name = 'EmptyModelResponseError';
+    }
+}
+
 /**
  * Claude response generator for the AI support pipeline.
  *
@@ -248,6 +256,11 @@ export class ResponseGenerator {
 
     /**
      * Generate a response in streaming mode, yielding text chunks as they arrive.
+     *
+     * A completed stream with no usable text rejects with
+     * {@link EmptyModelResponseError}; provider failures reject with the original
+     * error. Neither case is response content: callers that buffer the stream
+     * must not publish an empty success or a raw provider error as the answer.
      */
     async *generateStream(
         pipelineContext: PipelineContext,
@@ -256,6 +269,7 @@ export class ResponseGenerator {
     ): AsyncIterable<string> {
         const systemPrompt = this.buildSystemPrompt(sources, pipelineContext.source);
         const messages = this.buildMessages(pipelineContext, conversationHistory);
+        let hasUsableText = false;
 
         try {
             const stream = this.client.messages.stream({
@@ -268,11 +282,17 @@ export class ResponseGenerator {
 
             for await (const event of stream) {
                 if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+                    hasUsableText ||= event.delta.text.trim().length > 0;
                     yield event.delta.text;
                 }
             }
+
+            if (!hasUsableText) {
+                throw new EmptyModelResponseError();
+            }
         } catch (error) {
-            yield `\n\n_Error generating response: ${error instanceof Error ? error.message : String(error)}_`;
+            console.error(`[Generator] Streaming response generation failed:`, error);
+            throw error;
         }
     }
 

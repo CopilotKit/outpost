@@ -20,7 +20,7 @@ import {
 import { supportReplyText } from './support-reply.js';
 import type { SupportReply } from './support-reply.js';
 import { lintDraft, describeVerdict } from './eval/linter.js';
-import { ResponseGenerator } from './generator.js';
+import { EmptyModelResponseError, ResponseGenerator } from './generator.js';
 import { ConfidenceScorer } from './confidence.js';
 import { TicketClassifier } from './classifier.js';
 import {
@@ -541,12 +541,23 @@ export class AIPipeline {
 
         // Buffer the whole draft — the gate needs the complete text.
         const chunks: string[] = [];
-        for await (const chunk of this.legacyGenerator().generateStream(
-            pipelineContext,
-            searchResults,
-            options.conversationHistory,
-        )) {
-            chunks.push(chunk);
+        try {
+            for await (const chunk of this.legacyGenerator().generateStream(
+                pipelineContext,
+                searchResults,
+                options.conversationHistory,
+            )) {
+                chunks.push(chunk);
+            }
+        } catch (error) {
+            if (!(error instanceof EmptyModelResponseError)) {
+                // Provider/transport failures keep the worker retry contract.
+                throw error;
+            }
+            // An empty completed stream has no draft to gate. Publish only the
+            // handoff rather than a successful empty response.
+            yield SUPPRESSED_RESPONSE_TEXT;
+            return;
         }
 
         const text = chunks.join('');

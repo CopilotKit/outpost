@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
 import { LLMock } from '@copilotkit/aimock';
 import {
     GROUNDING_RULES,
     SYSTEM_PROMPT_PREFIX,
     ResponseGenerator,
+    EmptyModelResponseError,
     buildChannelGuidance,
     extractResponseText,
 } from './generator.js';
@@ -564,15 +565,89 @@ describe('ResponseGenerator', () => {
             expect(chunks.length).toBeGreaterThanOrEqual(1);
         });
 
-        it('should yield error message on stream failure', async () => {
-            mock.nextRequestError(500, { message: 'Stream interrupted' });
+        it.each(['', '   \n  '])(
+            'rejects a completed stream with no usable text (%j)',
+            async (content) => {
+                mock.onMessage(/./, {
+                    content,
+                    usage: { input_tokens: 100, output_tokens: 2 },
+                });
 
-            const chunks: string[] = [];
-            for await (const chunk of generator.generateStream({ question: 'test' }, [])) {
-                chunks.push(chunk);
+                const chunks: string[] = [];
+                await expect(
+                    (async () => {
+                        for await (const chunk of generator.generateStream(
+                            { question: 'test' },
+                            sampleSources,
+                        )) {
+                            chunks.push(chunk);
+                        }
+                    })(),
+                ).rejects.toThrow(EmptyModelResponseError);
+                expect(chunks.join('').trim()).toBe('');
+            },
+        );
+
+        it('rethrows provider stream failures instead of yielding them as content', async () => {
+            const client = (
+                generator as unknown as {
+                    client: { messages: { stream: (...args: unknown[]) => unknown } };
+                }
+            ).client;
+            const stream = vi.spyOn(client.messages, 'stream').mockImplementation(() => {
+                throw new Error('Stream interrupted');
+            });
+
+            try {
+                const chunks: string[] = [];
+                await expect(
+                    (async () => {
+                        for await (const chunk of generator.generateStream(
+                            { question: 'test' },
+                            [],
+                        )) {
+                            chunks.push(chunk);
+                        }
+                    })(),
+                ).rejects.toThrow('Stream interrupted');
+                expect(chunks.join('')).not.toContain('Error generating response');
+            } finally {
+                stream.mockRestore();
             }
+        });
 
-            expect(chunks.join('')).toContain('Error generating response');
+        it('rethrows a provider failure after partial text without converting it to content', async () => {
+            const client = (
+                generator as unknown as {
+                    client: { messages: { stream: (...args: unknown[]) => unknown } };
+                }
+            ).client;
+            const stream = vi.spyOn(client.messages, 'stream').mockReturnValue(
+                (async function* () {
+                    yield {
+                        type: 'content_block_delta',
+                        delta: { type: 'text_delta', text: 'partial draft' },
+                    };
+                    throw new Error('Stream interrupted mid-response');
+                })() as never,
+            );
+
+            try {
+                const chunks: string[] = [];
+                await expect(
+                    (async () => {
+                        for await (const chunk of generator.generateStream(
+                            { question: 'test' },
+                            [],
+                        )) {
+                            chunks.push(chunk);
+                        }
+                    })(),
+                ).rejects.toThrow('Stream interrupted mid-response');
+                expect(chunks).toEqual(['partial draft']);
+            } finally {
+                stream.mockRestore();
+            }
         });
     });
 });
