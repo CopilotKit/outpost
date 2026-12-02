@@ -425,16 +425,25 @@ describe('summarizeBootError', () => {
 // ERR_SOCKET_BAD_PORT synchronously at module scope — killing the process before
 // anything bound, the exact opaque failure the health server exists to prevent.
 describe('resolvePort', () => {
-    it('prefers PORT, then HEALTH_PORT, then the default', () => {
+    it('prefers HEALTH_PORT, then PORT, then the image default', () => {
         expect(resolvePort({ PORT: '8080', HEALTH_PORT: '3005' })).toMatchObject({
-            port: 8080,
-            source: 'PORT',
-        });
-        expect(resolvePort({ HEALTH_PORT: '3005' })).toMatchObject({
             port: 3005,
             source: 'HEALTH_PORT',
         });
-        expect(resolvePort({})).toMatchObject({ port: 3003, source: 'default' });
+        expect(resolvePort({ PORT: '8080' })).toMatchObject({
+            port: 8080,
+            source: 'PORT',
+        });
+        expect(resolvePort({})).toMatchObject({ port: 3005, source: 'default' });
+    });
+
+    it('falls through an empty HEALTH_PORT to PORT', () => {
+        expect(resolvePort({ HEALTH_PORT: '', PORT: '8080' })).toMatchObject({
+            port: 8080,
+            source: 'PORT',
+            warning: null,
+            fatal: false,
+        });
     });
 
     // The reported trigger: `??` only falls through on null/undefined, so a
@@ -446,11 +455,20 @@ describe('resolvePort', () => {
         expect(resolved.source).toBe('HEALTH_PORT');
     });
 
+    it('does not let PORT override an invalid HEALTH_PORT', () => {
+        const resolved = resolvePort({ HEALTH_PORT: 'abc', PORT: '8080' });
+
+        expect(resolved.port).toBe(3005);
+        expect(resolved.source).toBe('default');
+        expect(resolved.warning).toContain('HEALTH_PORT');
+        expect(resolved.fatal).toBe(true);
+    });
+
     it('falls back with a warning on a non-numeric or out-of-range PORT', () => {
         for (const bad of ['tcp://host:5432', 'abc', '70000', '-1']) {
             const resolved = resolvePort({ PORT: bad });
 
-            expect(resolved.port).toBe(3003);
+            expect(resolved.port).toBe(3005);
             expect(resolved.warning).toContain(bad);
             expect(Number.isInteger(resolved.port)).toBe(true);
         }
@@ -611,7 +629,7 @@ describe('resolvePort — values that used to pass silently', () => {
     ])('rejects PORT=%j (%s) and marks it fatal', (raw) => {
         const { port, source, warning, fatal } = resolvePort({ PORT: raw });
 
-        expect(port).toBe(3003);
+        expect(port).toBe(3005);
         expect(source).toBe('default');
         expect(warning).toContain(raw);
         // Falling back is worse than failing: the container healthcheck probes
@@ -627,10 +645,10 @@ describe('resolvePort — values that used to pass silently', () => {
         expect(fatal).toBe(false);
     });
 
-    // The container healthcheck probes ${PORT:-...} verbatim, so a padded value
-    // makes wget request an invalid URL every time while this process binds the
-    // trimmed port and answers 200 to anything that reaches it — the exact
-    // unprobeable-by-construction failure the fatal branch exists to prevent.
+    // The container healthcheck probes ${HEALTH_PORT:-${PORT:-3005}} verbatim,
+    // so a padded value makes wget request an invalid URL every time while this
+    // process binds the port and answers 200 to anything that reaches it — the
+    // exact unprobeable-by-construction failure the fatal branch exists to prevent.
     it.each([' 3000', '3000 ', ' 3000 '])('treats the padded port %j as fatal', (raw) => {
         const { fatal, warning } = resolvePort({ PORT: raw });
 
@@ -638,9 +656,16 @@ describe('resolvePort — values that used to pass silently', () => {
         expect(warning).toContain(raw);
     });
 
+    it.each([' ', '   ', '\t'])('treats the whitespace-only port %j as fatal', (raw) => {
+        const { fatal, warning } = resolvePort({ HEALTH_PORT: raw, PORT: '8080' });
+
+        expect(fatal).toBe(true);
+        expect(warning).toContain('HEALTH_PORT');
+    });
+
     it('is not fatal when nothing is set', () => {
         expect(resolvePort({})).toEqual({
-            port: 3003,
+            port: 3005,
             source: 'default',
             warning: null,
             fatal: false,
