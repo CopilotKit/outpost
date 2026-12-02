@@ -113,6 +113,45 @@ export class AIPipeline {
         this.formatter = options?.formatter ?? new ResponseFormatter();
     }
 
+    private async retrieve(question: string): Promise<SearchResult[]> {
+        // Coerce malformed search results to an empty list. allSettled reports a
+        // non-promise or undefined return as fulfilled, so an unchecked value could
+        // throw on `.length` in the merge and crash the path that must answer.
+        const perTool = Math.ceil(config.pathfinder.defaultLimit / 2);
+        // Defer each call so a synchronous throw becomes a settled rejection
+        // instead of escaping before allSettled can preserve the other source.
+        const [docsOutcome, codeOutcome] = await Promise.allSettled([
+            Promise.resolve().then(() =>
+                this.pathfinder.searchDocs({ query: question, limit: perTool }),
+            ),
+            Promise.resolve().then(() =>
+                this.pathfinder.searchCode({ query: question, limit: perTool }),
+            ),
+        ]);
+        for (const [label, outcome] of [
+            ['searchDocs', docsOutcome],
+            ['searchCode', codeOutcome],
+        ] as const) {
+            if (outcome.status === 'rejected') {
+                console.error(
+                    `[Pipeline] ${label} failed: ${
+                        outcome.reason instanceof Error
+                            ? outcome.reason.message
+                            : String(outcome.reason)
+                    }`,
+                );
+            }
+        }
+        const asResults = (outcome: PromiseSettledResult<SearchResult[]>): SearchResult[] =>
+            outcome.status === 'fulfilled' && Array.isArray(outcome.value) ? outcome.value : [];
+        const docs = asResults(docsOutcome);
+        const code = asResults(codeOutcome);
+
+        // Code leads because source-first is the retrieval policy. Alternate the
+        // two lists so the cap does not push a code answer behind weak docs hits.
+        return interleaveByRank(code, docs).slice(0, config.pathfinder.defaultLimit);
+    }
+
     private legacyGenerator(): ResponseGenerator {
         return (this.generator ??= new ResponseGenerator());
     }
@@ -197,42 +236,7 @@ export class AIPipeline {
                 };
             }
         } else {
-            const perTool = Math.ceil(config.pathfinder.defaultLimit / 2);
-            const [docsOutcome, codeOutcome] = await Promise.allSettled([
-                this.pathfinder.searchDocs({ query: question, limit: perTool }),
-                this.pathfinder.searchCode({ query: question, limit: perTool }),
-            ]);
-            for (const [label, outcome] of [
-                ['searchDocs', docsOutcome],
-                ['searchCode', codeOutcome],
-            ] as const) {
-                if (outcome.status === 'rejected') {
-                    console.error(
-                        `[Pipeline] ${label} failed: ${
-                            outcome.reason instanceof Error
-                                ? outcome.reason.message
-                                : String(outcome.reason)
-                        }`,
-                    );
-                }
-            }
-            // Coerced rather than trusted. This class's contract is that it never
-            // crashes, and `Promise.allSettled` reports a non-promise or an
-            // `undefined` return as *fulfilled* — so a client that answers with
-            // anything other than an array would reach the merge and throw on
-            // `.length`, taking down the one code path that is supposed to always
-            // produce an answer. The old `try`/`catch` hid this; removing it made it
-            // reachable, which is a good reason to handle it rather than re-wrap.
-            const asResults = (outcome: PromiseSettledResult<SearchResult[]>): SearchResult[] =>
-                outcome.status === 'fulfilled' && Array.isArray(outcome.value) ? outcome.value : [];
-            const docs = asResults(docsOutcome);
-            const code = asResults(codeOutcome);
-
-            // Code leads, because the stated precedence is source first, docs second.
-            // Interleaved rather than concatenated so neither source is buried: the
-            // list is capped just below, and docs-then-code would let weak docs hits
-            // push the file that actually answers the question off the end.
-            searchResults = interleaveByRank(code, docs).slice(0, config.pathfinder.defaultLimit);
+            searchResults = await this.retrieve(question);
 
             generatedResponse = await this.legacyGenerator().generate(
                 pipelineContext,
@@ -520,19 +524,8 @@ export class AIPipeline {
             return;
         }
 
-        // Fetch search results first
-        let searchResults: SearchResult[];
-        try {
-            searchResults = await this.pathfinder.searchDocs({
-                query: question,
-            });
-        } catch (error) {
-            console.error(
-                `[Pipeline] Streaming search failed: ${error instanceof Error ? error.message : String(error)}`,
-                error,
-            );
-            searchResults = [];
-        }
+        // Fetch docs and code with the same retrieval path as the buffered response.
+        const searchResults = await this.retrieve(question);
 
         const pipelineContext: PipelineContext = {
             question,
