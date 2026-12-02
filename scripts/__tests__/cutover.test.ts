@@ -1,4 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+afterEach(() => vi.unstubAllEnvs());
 
 // ─── Mock PrismaClient ──────────────────────────────────────────────────────
 
@@ -222,6 +224,42 @@ describe('execute-cutover', () => {
             expect(log.steps.length).toBeGreaterThanOrEqual(4);
         });
 
+        it.each(['true', 'TRUE', '1', 'yes', 'on', ' true ', '', 'flase'])(
+            'stops before announcement when shadow mode is unresolved (%j)',
+            async (value) => {
+                vi.stubEnv('SHADOW_MODE', value);
+                const log = await executeCutover(makePrismaMock() as never, {
+                    confirm: true,
+                    skipQualityCheck: true,
+                    announcement: 'Test',
+                });
+                expect(log.outcome).toBe('FAILED');
+                expect(log.steps.at(-1)?.message).toContain(`SHADOW_MODE=${value}`);
+                expect(log.steps.some((step) => step.step === 'Post announcement')).toBe(false);
+            },
+        );
+
+        it('stops when the shadow-mode variable is absent', async () => {
+            vi.stubEnv('SHADOW_MODE', undefined);
+            const log = await executeCutover(makePrismaMock() as never, {
+                confirm: true,
+                skipQualityCheck: true,
+                announcement: 'Test',
+            });
+            expect(log.outcome).toBe('FAILED');
+            expect(log.steps.at(-1)?.message).toContain('SHADOW_MODE=unset');
+        });
+
+        it('proceeds when shadow mode is explicitly off', async () => {
+            vi.stubEnv('SHADOW_MODE', 'false');
+            const log = await executeCutover(makePrismaMock() as never, {
+                confirm: true,
+                skipQualityCheck: true,
+                announcement: 'Test',
+            });
+            expect(log.outcome).toBe('SUCCESS');
+        });
+
         it('aborts on health check failure', async () => {
             const prisma = makePrismaMock();
             prisma.$queryRaw.mockRejectedValue(new Error('Connection refused'));
@@ -257,6 +295,7 @@ describe('rollback', () => {
         });
 
         it('completes successfully in confirm mode', async () => {
+            vi.stubEnv('SHADOW_MODE', 'true');
             const prisma = makePrismaMock();
 
             const log = await executeRollback(prisma as never, {
@@ -266,6 +305,30 @@ describe('rollback', () => {
 
             expect(log.outcome).toBe('SUCCESS');
             expect(log.confirm).toBe(true);
+        });
+
+        it.each(['false', '', 'TRUE', 'flase'])(
+            'stops before notifying the team when shadow mode is unresolved (%j)',
+            async (value) => {
+                vi.stubEnv('SHADOW_MODE', value);
+                const log = await executeRollback(makePrismaMock() as never, {
+                    confirm: true,
+                    reason: 'Emergency',
+                });
+                expect(log.outcome).toBe('FAILED');
+                expect(log.steps.at(-1)?.message).toContain(`SHADOW_MODE=${value}`);
+                expect(log.steps.some((step) => step.step === 'Notify team')).toBe(false);
+            },
+        );
+
+        it('fails when the shadow-mode variable is absent', async () => {
+            vi.stubEnv('SHADOW_MODE', undefined);
+            const log = await executeRollback(makePrismaMock() as never, {
+                confirm: true,
+                reason: 'Emergency',
+            });
+            expect(log.outcome).toBe('FAILED');
+            expect(log.steps.at(-1)?.message).toContain('SHADOW_MODE=unset');
         });
 
         it('fails if database integrity check fails', async () => {
@@ -282,6 +345,7 @@ describe('rollback', () => {
         });
 
         it('preserves ticket data during rollback', async () => {
+            vi.stubEnv('SHADOW_MODE', 'true');
             const prisma = makePrismaMock();
             prisma.ticket.count.mockResolvedValue(200);
 

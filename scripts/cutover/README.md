@@ -85,14 +85,18 @@ This validates all prerequisites without making changes.
 
 ### Execute Cutover
 
+Set `SHADOW_MODE=false` in Railway and redeploy `discord-bot`. The script does not call the Railway API; it checks the invoking shell's `SHADOW_MODE` as the operator's attestation that the deployed value is correct. Run:
+
 ```bash
-npx tsx scripts/cutover/execute-cutover.ts --confirm
+SHADOW_MODE=false npx tsx scripts/cutover/execute-cutover.ts --confirm
 ```
+
+The script fails closed when `SHADOW_MODE` is unset or is not exactly `false` in that shell.
 
 The script:
 1. Verifies all health checks pass
 2. Validates shadow mode quality metrics
-3. Disables shadow mode (`SHADOW_MODE=false`)
+3. Verifies the local `SHADOW_MODE=false` attestation
 4. Posts upgrade announcement in support channels
 
 ### Post-Cutover
@@ -114,13 +118,17 @@ npx tsx scripts/cutover/rollback.ts
 
 ### Execute Rollback
 
+Set `SHADOW_MODE=true` in Railway and redeploy `discord-bot`. Then attest the deployed value in the invoking shell:
+
 ```bash
-npx tsx scripts/cutover/rollback.ts --confirm --reason "Response quality degradation"
+SHADOW_MODE=true npx tsx scripts/cutover/rollback.ts --confirm --reason "Response quality degradation"
 ```
+
+The script fails closed when `SHADOW_MODE` is unset or is not exactly `true` in that shell.
 
 The rollback script:
 1. Verifies database integrity (ticket data is preserved)
-2. Re-enables shadow mode (`SHADOW_MODE=true`)
+2. Verifies the local `SHADOW_MODE=true` attestation
 3. Logs the rollback event for audit trail
 4. Prints manual steps: re-enable Orca bot, verify it's responding
 

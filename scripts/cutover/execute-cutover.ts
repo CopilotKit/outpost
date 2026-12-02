@@ -161,30 +161,34 @@ export async function disableShadowMode(confirm: boolean): Promise<StepResult> {
         return {
             step,
             status: 'SKIP',
-            message: 'Dry run — would set SHADOW_MODE=false on Railway',
+            message: 'Dry run — would verify the SHADOW_MODE=false attestation',
             timestamp: new Date(),
         };
     }
 
     // In a real deployment, this would call the Railway API to update env vars.
-    // For now, we verify the current state and log the instruction.
+    // For now, the invoking shell's value is the operator's attestation.
     const currentValue = process.env.SHADOW_MODE;
-    if (currentValue !== 'true') {
+    if (currentValue === 'false') {
         return {
             step,
             status: 'PASS',
-            message: `Shadow mode already disabled (SHADOW_MODE=${currentValue ?? 'unset'})`,
+            message:
+                'SHADOW_MODE=false is set in this process. Treat that as local attestation only, and verify the deployed services were redeployed with the same value before continuing.',
             timestamp: new Date(),
         };
     }
 
     console.log('  ACTION REQUIRED: Set SHADOW_MODE=false in Railway environment variables');
     console.log('  Then redeploy the discord-bot service.');
+    console.log(
+        '  Finally, export SHADOW_MODE=false in the shell running this script before rerunning --confirm.',
+    );
 
     return {
         step,
-        status: 'PASS',
-        message: 'Shadow mode disable instruction issued',
+        status: 'FAIL',
+        message: `Shadow mode is not confirmed off in this process (SHADOW_MODE=${currentValue ?? 'unset'}). Set SHADOW_MODE=false in Railway, redeploy discord-bot, export SHADOW_MODE=false in this shell, and rerun the cutover.`,
         timestamp: new Date(),
     };
 }
@@ -280,6 +284,11 @@ export async function executeCutover(
     const shadow = await disableShadowMode(args.confirm);
     log.steps.push(shadow);
     logStep(shadow);
+    if (shadow.status === 'FAIL') {
+        log.outcome = 'FAILED';
+        log.completedAt = new Date();
+        return log;
+    }
 
     // Step 5: Log announcement
     const announceStep: StepResult = {

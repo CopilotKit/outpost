@@ -68,19 +68,33 @@ async function enableShadowMode(confirm: boolean): Promise<RollbackStep> {
         return {
             step,
             status: 'SKIP',
-            message: 'Dry run — would set SHADOW_MODE=true on Railway',
+            message: 'Dry run — would verify the SHADOW_MODE=true attestation',
+            timestamp: new Date(),
+        };
+    }
+
+    const currentValue = process.env.SHADOW_MODE;
+    if (currentValue === 'true') {
+        return {
+            step,
+            status: 'DONE',
+            message:
+                'SHADOW_MODE=true is set in this process. Treat that as local attestation only, and verify the deployed services were redeployed with the same value before continuing.',
             timestamp: new Date(),
         };
     }
 
     console.log('  ACTION REQUIRED: Set SHADOW_MODE=true in Railway environment variables');
     console.log('  Then redeploy the discord-bot service.');
+    console.log(
+        '  Finally, export SHADOW_MODE=true in the shell running this script before rerunning --confirm.',
+    );
     console.log('  This prevents Outpost from posting to Discord while Orca resumes.');
 
     return {
         step,
-        status: 'DONE',
-        message: 'Shadow mode re-enable instruction issued',
+        status: 'FAIL',
+        message: `Shadow mode is not confirmed on in this process (SHADOW_MODE=${currentValue ?? 'unset'}). Set SHADOW_MODE=true in Railway, redeploy discord-bot, export SHADOW_MODE=true in this shell, and rerun the rollback.`,
         timestamp: new Date(),
     };
 }
@@ -180,6 +194,10 @@ export async function executeRollback(
     const shadow = await enableShadowMode(args.confirm);
     log.steps.push(shadow);
     logStep(shadow);
+    if (shadow.status === 'FAIL') {
+        log.completedAt = new Date();
+        return log;
+    }
 
     // Step 3: Log the rollback event for audit trail
     const logEvent = await logRollbackEvent(prisma, args.reason, args.confirm);
