@@ -425,7 +425,7 @@ describe('summarizeBootError', () => {
 // ERR_SOCKET_BAD_PORT synchronously at module scope — killing the process before
 // anything bound, the exact opaque failure the health server exists to prevent.
 describe('resolvePort', () => {
-    it('prefers HEALTH_PORT, then PORT, then the image default', () => {
+    it('prefers HEALTH_PORT, then PORT, then the code default', () => {
         expect(resolvePort({ PORT: '8080', HEALTH_PORT: '3005' })).toMatchObject({
             port: 3005,
             source: 'HEALTH_PORT',

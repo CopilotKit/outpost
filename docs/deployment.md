@@ -78,16 +78,15 @@ prefers `HEALTH_PORT`.
 | `outpost-linear-sync` | 3004             | (not pinned)               |
 | `outpost-worker`      | 3005             | (not pinned; code default) |
 
-What separates them in a deployed environment is each image pinning its own value — not the
-variable itself. So a single `HEALTH_PORT` in a shared local `.env` collapses **all five**
-onto that one port rather than separating anything: `.env.example`'s `HEALTH_PORT=3005` suits
-running one service at a time, and running several together needs a per-process override.
+Some images pin their own value, while the others use their code defaults. A single
+`HEALTH_PORT` in a shared local `.env` puts **all five** on that one port: the value in
+`.env.example` suits running one service at a time; running several together needs a
+per-process override.
 
-The worker resolves `HEALTH_PORT ?? PORT ?? 3005` for backward compatibility, and
-its Dockerfile probes the same chain. A platform-injected `PORT` therefore no
-longer overrides an explicit `HEALTH_PORT`. If both are valid but differ, the
-worker logs a configuration warning: the platform's target port must use
-`HEALTH_PORT` as well.
+The worker uses a non-empty `HEALTH_PORT`, then a non-empty `PORT`, then 3005. Its
+Dockerfile probes the same chain. An invalid selected value prevents startup. If both
+ports are valid but differ, the worker logs a configuration warning: the platform's
+target port must use `HEALTH_PORT` as well.
 
 Several services use `PORT` and `HEALTH_PORT` for **different** listeners rather than as
 alternatives — the Teams bot serves health on `HEALTH_PORT` (3003) and the Bot Framework
