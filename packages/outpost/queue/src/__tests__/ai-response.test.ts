@@ -631,11 +631,12 @@ describe('handleAiResponse', () => {
                     }),
                 }),
             );
-            // suggestedResponse is what bots pick up, so it holds the safe text.
+            // suggestedResponse is the human editor's draft, so it holds the
+            // withheld draft rather than the safe replacement copy.
             expect(mockPrismaTicket.update).toHaveBeenCalledWith(
                 expect.objectContaining({
                     data: expect.objectContaining({
-                        suggestedResponse: SAFE_REPLACEMENT_FIXTURE,
+                        suggestedResponse: SUPPRESSED_DRAFT,
                     }),
                 }),
             );
@@ -764,7 +765,7 @@ describe('handleAiResponse', () => {
         });
     });
 
-    it('stores formatted response as suggestedResponse on ticket', async () => {
+    it('stores the unformatted draft as suggestedResponse on ticket', async () => {
         mockPrismaTicket.findUnique.mockResolvedValue(sampleTicket);
 
         await handleAiResponse({ ticketId: 'tkt-1', source: 'discord' }, makeContext());
@@ -775,8 +776,11 @@ describe('handleAiResponse', () => {
                 call[0].data.suggestedResponse !== undefined,
         );
         expect(suggestedResponseCall).toBeDefined();
-        expect(suggestedResponseCall![0].data.suggestedResponse).toContain(
-            'Here is how to use CopilotKit with Next.js',
+        expect(suggestedResponseCall![0].data.suggestedResponse).toBe(
+            highConfidenceResult.response,
+        );
+        expect(suggestedResponseCall![0].data.suggestedResponse).not.toContain(
+            'Powered by CopilotKit AI',
         );
     });
 
@@ -905,28 +909,22 @@ describe('handleAiResponse', () => {
         expect(mockPostResponse).not.toHaveBeenCalled();
         expect(mockPrismaTicket.update).toHaveBeenCalledWith({
             where: { id: 'tkt-1' },
-            data: { suggestedResponse: highConfidenceResult.formatted.text },
+            data: { suggestedResponse: highConfidenceResult.response },
         });
     });
 
-    it.each([
-        {
-            name: 'all parts once, including the final source and footer',
-            parts: [
-                'Summary',
-                'Details\n\nSources:\n- [Doc](https://example.test/doc)\n\n---\n*Powered by CopilotKit AI*',
-            ],
-            expected:
-                'Summary\n\nDetails\n\nSources:\n- [Doc](https://example.test/doc)\n\n---\n*Powered by CopilotKit AI*',
-        },
-        { name: 'the summary when parts is empty', parts: [], expected: 'Summary' },
-    ])('stores $name in the durable suggestion', async ({ parts, expected }) => {
+    it('stores the unformatted draft in the durable suggestion', async () => {
         mockPrismaTicket.findUnique.mockResolvedValue(sampleTicket);
         mockGenerateSupportResponse.mockResolvedValue({
             ...highConfidenceResult,
             response: 'Private investigation draft',
             handoffReason: 'Private handoff metadata',
-            formatted: { text: 'Summary', parts, truncated: false },
+            formatted: {
+                text: 'Summary',
+                details: 'Details\n\nSources:\n- [Doc](https://example.test/doc)',
+                parts: ['Summary', 'Details'],
+                truncated: false,
+            },
         });
 
         const result = await handleAiResponse({ ticketId: 'tkt-1' }, makeContext());
@@ -934,12 +932,18 @@ describe('handleAiResponse', () => {
         expect(result.success).toBe(true);
         expect(mockPrismaTicket.update).toHaveBeenCalledWith({
             where: { id: 'tkt-1' },
-            data: { suggestedResponse: expected },
+            data: { suggestedResponse: 'Private investigation draft' },
         });
+        const stored = mockPrismaTicket.update.mock.calls.find(
+            (call: Array<Record<string, Record<string, unknown>>>) =>
+                call[0].data.suggestedResponse !== undefined,
+        )![0].data.suggestedResponse as string;
+        expect(stored).not.toContain('Powered by CopilotKit AI');
+        expect(stored).not.toContain('Private handoff metadata');
     });
 
     it.each(['WEB', 'EMAIL', 'LINEAR', 'MANUAL', 'ORCA'])(
-        'preserves the complete publishable web response for %s without an adapter',
+        'keeps the human suggestion as the unformatted draft for %s without an adapter',
         async (source) => {
             mockPrismaTicket.findUnique.mockResolvedValue({ ...sampleTicket, source });
             mockHasAdapter.mockReturnValue(false);
@@ -963,10 +967,7 @@ describe('handleAiResponse', () => {
             );
             expect(mockPrismaTicket.update).toHaveBeenCalledWith({
                 where: { id: 'tkt-1' },
-                data: {
-                    suggestedResponse:
-                        'Summary\n\nDetails\n\nSources:\n- [Doc](https://example.test/doc)',
-                },
+                data: { suggestedResponse: 'Private investigation draft' },
             });
             expect(mockPostResponse).not.toHaveBeenCalled();
         },
@@ -975,8 +976,9 @@ describe('handleAiResponse', () => {
     // What the web formatter actually returns: `text` is the summary pane and ALREADY
     // ends with the footer that closes the response, `details` is the second pane, and
     // `completeText` is the one-string serialization the formatter composed itself.
-    // The durable sinks below hold one string, so they must take `completeText` —
-    // re-joining the two panes leaves the footer stranded in the middle.
+    // The shadow record below holds one publishable string, so it must take
+    // `completeText` — re-joining the two panes leaves the footer stranded in the
+    // middle. `suggestedResponse` stays the unformatted draft for the human editor.
     const webFormatted = {
         text: 'Summary\n\n---\n*Powered by CopilotKit AI*',
         details: 'Details\n\nSources:\n- [Doc](https://example.test/doc)',
@@ -986,7 +988,7 @@ describe('handleAiResponse', () => {
         truncated: false,
     };
 
-    it('ends the durable web suggestion with the footer, after the details', async () => {
+    it('keeps the durable web suggestion as the unformatted draft', async () => {
         mockPrismaTicket.findUnique.mockResolvedValue({ ...sampleTicket, source: 'WEB' });
         mockHasAdapter.mockReturnValue(false);
         mockGenerateSupportResponse.mockResolvedValue({
@@ -1001,15 +1003,13 @@ describe('handleAiResponse', () => {
         expect(result.success).toBe(true);
         expect(mockPrismaTicket.update).toHaveBeenCalledWith({
             where: { id: 'tkt-1' },
-            data: { suggestedResponse: webFormatted.completeText },
+            data: { suggestedResponse: 'Private investigation draft' },
         });
         const stored = mockPrismaTicket.update.mock.calls.find(
             (call: Array<Record<string, Record<string, unknown>>>) =>
                 call[0].data.suggestedResponse !== undefined,
         )![0].data.suggestedResponse as string;
-        expect(stored.endsWith('\n\n---\n*Powered by CopilotKit AI*')).toBe(true);
-        expect(stored.split('*Powered by CopilotKit AI*')).toHaveLength(2);
-        expect(stored).not.toContain('Private investigation draft');
+        expect(stored).not.toContain('Powered by CopilotKit AI');
         expect(stored).not.toContain('Private handoff metadata');
     });
 
@@ -1044,13 +1044,13 @@ describe('handleAiResponse', () => {
     });
 
     // The two tests above pin WHERE the footer lands using a hand-built value. This
-    // one pins WHAT is stored, through the real validator and the real formatter:
-    // an answer about embedding is HTML, `validateSupportReply` publishes the tags
-    // it writes inside a fence or a code span, and the durable `suggestedResponse`
-    // is what a bot without an adapter picks up and posts. Serializing that answer
-    // through a sanitizer deletes the <script> element and the onclick attribute, so
-    // the stored reply tells the reader to copy an empty fence and a dead button.
-    it('stores the validated code literal in the durable web suggestion', async () => {
+    // one pins WHAT the shadow record stores, through the real validator and the real
+    // formatter: an answer about embedding is HTML, `validateSupportReply` publishes
+    // the tags it writes inside a fence or a code span, and the shadow SYSTEM record
+    // is the publishable copy a human audits. Serializing that answer through a
+    // sanitizer deletes the <script> element and the onclick attribute, so the stored
+    // reply tells the reader to copy an empty fence and a dead button.
+    it('stores the validated code literal in the shadow web record', async () => {
         const { ResponseFormatter, validateSupportReply } =
             await vi.importActual<typeof OutpostAi>('@copilotkit/outpost/ai');
         const source = {
@@ -1078,23 +1078,35 @@ describe('handleAiResponse', () => {
         );
         const formatted = new ResponseFormatter().formatStructured(htmlReply, 'web');
 
-        mockPrismaTicket.findUnique.mockResolvedValue({ ...sampleTicket, source: 'WEB' });
-        mockHasAdapter.mockReturnValue(false);
-        mockGenerateSupportResponse.mockResolvedValue({ ...highConfidenceResult, formatted });
+        const originalShadow = process.env.SHADOW_MODE;
+        try {
+            process.env.SHADOW_MODE = 'true';
+            mockPrismaTicket.findUnique.mockResolvedValue({ ...sampleTicket, source: 'WEB' });
+            mockHasAdapter.mockReturnValue(false);
+            mockGenerateSupportResponse.mockResolvedValue({ ...highConfidenceResult, formatted });
 
-        const result = await handleAiResponse({ ticketId: 'tkt-1' }, makeContext());
+            const result = await handleAiResponse(
+                { ticketId: 'tkt-1', source: 'web' },
+                makeContext(),
+            );
 
-        expect(result.success).toBe(true);
-        const stored = mockPrismaTicket.update.mock.calls.find(
-            (call: Array<Record<string, Record<string, unknown>>>) =>
-                call[0].data.suggestedResponse !== undefined,
-        )![0].data.suggestedResponse as string;
-        expect(stored).toContain(
-            '```html\n<script src="app.js"></script>\n<button onclick="handleClick()">Run</button>\n```',
-        );
-        expect(stored.startsWith(htmlReply.summary)).toBe(true);
-        expect(stored.endsWith('\n\n---\n*Powered by CopilotKit AI*')).toBe(true);
-        expect(stored.split('*Powered by CopilotKit AI*')).toHaveLength(2);
+            expect(result.success).toBe(true);
+            const shadow = findShadowMessageCreateCall()![0].data.content as string;
+            expect(shadow).toContain(
+                '```html\n<script src="app.js"></script>\n<button onclick="handleClick()">Run</button>\n```',
+            );
+            expect(shadow.startsWith(htmlReply.summary)).toBe(true);
+            expect(shadow.endsWith('\n\n---\n*Powered by CopilotKit AI*')).toBe(true);
+            expect(shadow.split('*Powered by CopilotKit AI*')).toHaveLength(2);
+
+            const suggested = mockPrismaTicket.update.mock.calls.find(
+                (call: Array<Record<string, Record<string, unknown>>>) =>
+                    call[0].data.suggestedResponse !== undefined,
+            )![0].data.suggestedResponse;
+            expect(suggested).toBe(highConfidenceResult.response);
+        } finally {
+            restoreShadowMode(originalShadow);
+        }
     });
 
     it('skips post-back in shadow mode', async () => {

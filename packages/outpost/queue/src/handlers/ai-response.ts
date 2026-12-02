@@ -8,7 +8,7 @@
  *   2.  Running the AI pipeline to generate a support response
  *   3.  Classifying the ticket inline (priority, type, tags)
  *   4.  Formatting the response for the source platform
- *   5.  Persisting the AI response as a Message record, and the formatted text
+ *   5.  Persisting the AI response as a Message record, and the unformatted draft
  *       on the ticket as suggestedResponse
  *   5b. Posting the response back to the source platform through its adapter —
  *       except under SHADOW_MODE=true, where the response is instead logged as a
@@ -1016,22 +1016,21 @@ export async function handleAiResponse(
             };
         }
 
-        // Store the complete publishable response — the formatter's own one-string
-        // serialization, so the web split's details land before the footer that
-        // closes the response rather than after it. For sources without adapters,
-        // this is the durable sink.
+        // `suggestedResponse` feeds the human reply editor, so it holds the same
+        // unformatted draft as the BOT Message — not the publishable copy with its
+        // disclaimer and footer. The publishable serialization is still needed for
+        // the shadow-mode SYSTEM record below.
         //
         // Non-fatal on purpose. The BOT Message row is already committed above,
         // so aborting here would turn the retry into delayed human recovery
         // rather than giving this attempt the chance to complete its intended
         // delivery. Log it, remember it, and keep going so delivery can happen.
-        const publishableResponse = publishableText(pipelineResult.formatted);
         let suggestedResponseError: string | null = null;
         try {
             await prisma.ticket.update({
                 where: { id: ticket.id },
                 data: {
-                    suggestedResponse: publishableResponse,
+                    suggestedResponse: pipelineResult.response,
                 },
             });
         } catch (error) {
@@ -1051,9 +1050,9 @@ export async function handleAiResponse(
         // posting it is always correct. Re-gating it here is what previously made
         // shadow mode drop the very records worth studying — the suppressed arm ran
         // before the SHADOW_MODE arm, so nothing was logged. The draft itself is
-        // persisted as the BOT Message in step 5 for the human to edit (while
-        // suggestedResponse holds the publishable text bots pick up), and step 6
-        // below escalates on suppression regardless of score.
+        // persisted as the BOT Message in step 5 and mirrored into suggestedResponse
+        // for the human editor (the shadow record keeps the publishable text), and
+        // step 6 below escalates on suppression regardless of score.
         const ticketSource = ticket.source as TicketSource;
         // What became of `aiMessage.content`, recorded at the branch that knows.
         // The Slack mirror renders this verbatim, so an internal reader is never
@@ -1074,6 +1073,7 @@ export async function handleAiResponse(
             // Shadow mode is a fact about this run, independent of whether the
             // shadow Message row below persists — claim it before the try.
             delivery = 'shadow';
+            const publishableResponse = publishableText(pipelineResult.formatted);
             try {
                 await prisma.message.create({
                     data: {
@@ -1165,8 +1165,8 @@ export async function handleAiResponse(
                 }
             }
         } else {
-            // For sources without adapters, suggestedResponse is the durable sink.
-            // Null, not falsy: an error with an empty message is still a failure.
+            // For sources without adapters, suggestedResponse is the human-facing
+            // durable draft. Null, not falsy: an error with an empty message is still a failure.
             if (suggestedResponseError !== null) {
                 deliveryFailure = storableErrorText(
                     suggestedResponseError,
