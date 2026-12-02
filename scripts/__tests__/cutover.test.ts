@@ -114,7 +114,8 @@ describe('validate-quality', () => {
             id: `msg-${i}`,
             ticketId: `ticket-${i}`,
             author: 'outpost-shadow',
-            content: "I'm not sure about this. I don't know the answer. Unfortunately I cannot help.",
+            content:
+                "I'm not sure about this. I don't know the answer. Unfortunately I cannot help.",
             type: 'NOTE',
             isAiGenerated: true,
             attachments: {
@@ -181,7 +182,7 @@ describe('execute-cutover', () => {
             prisma.ticket.count
                 .mockResolvedValueOnce(150) // total
                 .mockResolvedValueOnce(100) // discord
-                .mockResolvedValueOnce(50);  // orca
+                .mockResolvedValueOnce(50); // orca
 
             const result = await verifyTicketData(prisma as never);
 
@@ -356,7 +357,7 @@ describe('rollback', () => {
 
             expect(log.outcome).toBe('SUCCESS');
             // Database integrity step should report ticket count
-            const dbStep = log.steps.find(s => s.step === 'Verify database integrity');
+            const dbStep = log.steps.find((s) => s.step === 'Verify database integrity');
             expect(dbStep?.message).toContain('200');
         });
     });

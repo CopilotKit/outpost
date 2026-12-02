@@ -55,9 +55,7 @@ function parseArgs(argv: string[]): CliArgs {
 // ─── Rollback Steps ─────────────────────────────────────────────────────────
 
 function logStep(result: RollbackStep): void {
-    const icon = result.status === 'DONE' ? '[OK]'
-        : result.status === 'FAIL' ? '[FAIL]'
-        : '[SKIP]';
+    const icon = result.status === 'DONE' ? '[OK]' : result.status === 'FAIL' ? '[FAIL]' : '[SKIP]';
     console.log(`  ${icon} ${result.step}: ${result.message}`);
 }
 
@@ -162,10 +160,7 @@ async function logRollbackEvent(
 
 // ─── Main ───────────────────────────────────────────────────────────────────
 
-export async function executeRollback(
-    prisma: PrismaClient,
-    args: CliArgs,
-): Promise<RollbackLog> {
+export async function executeRollback(prisma: PrismaClient, args: CliArgs): Promise<RollbackLog> {
     const log: RollbackLog = {
         startedAt: new Date(),
         completedAt: null,

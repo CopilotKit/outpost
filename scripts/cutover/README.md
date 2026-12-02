@@ -8,10 +8,10 @@ Before starting the parallel run, verify:
 
 - [ ] **Database migrated** — `npx tsx scripts/migrate-from-orca.ts` completed successfully
 - [ ] **Environment variables set** on Railway for all services:
-  - `DATABASE_URL`, `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `GUILD_ID`
-  - `MONITORED_CHANNEL_IDS` (comma-separated forum channel IDs)
-  - `ANTHROPIC_API_KEY` (for AI responses)
-  - `SHADOW_MODE=true` (critical — prevents double-posting)
+    - `DATABASE_URL`, `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `GUILD_ID`
+    - `MONITORED_CHANNEL_IDS` (comma-separated forum channel IDs)
+    - `ANTHROPIC_API_KEY` (for AI responses)
+    - `SHADOW_MODE=true` (critical — prevents double-posting)
 - [ ] **Railway services deployed** — `outpost-web`, `outpost-discord-bot`, `outpost-github-app`
 - [ ] **Discord bot connected** — bot is online in the server with correct permissions
 - [ ] **GitHub app installed** — if using GitHub integration for issue tracking
@@ -46,6 +46,7 @@ npx tsx scripts/cutover/validate-quality.ts --since 2024-01-15  # filter by date
 ```
 
 The script compares:
+
 - **Response time**: Outpost vs Orca response latency
 - **Content quality**: response length, code blocks, links
 - **Confidence distribution**: percentage of high/medium/low confidence responses
@@ -58,12 +59,12 @@ Target: run for **48-72 hours** with at least 20 shadow responses before proceed
 
 The cutover script checks these targets automatically:
 
-| Metric | Target |
-|--------|--------|
-| Shadow responses collected | >= 20 |
-| Average response time | < 10 minutes |
-| Response length vs Orca | >= 50% of Orca average |
-| Low confidence rate | < 20% |
+| Metric                     | Target                 |
+| -------------------------- | ---------------------- |
+| Shadow responses collected | >= 20                  |
+| Average response time      | < 10 minutes           |
+| Response length vs Orca    | >= 50% of Orca average |
+| Low confidence rate        | < 20%                  |
 
 ### Run Validation
 
@@ -94,6 +95,7 @@ SHADOW_MODE=false npx tsx scripts/cutover/execute-cutover.ts --confirm
 The script fails closed when `SHADOW_MODE` is unset or is not exactly `false` in that shell.
 
 The script:
+
 1. Verifies all health checks pass
 2. Validates shadow mode quality metrics
 3. Verifies the local `SHADOW_MODE=false` attestation
@@ -127,6 +129,7 @@ SHADOW_MODE=true npx tsx scripts/cutover/rollback.ts --confirm --reason "Respons
 The script fails closed when `SHADOW_MODE` is unset or is not exactly `true` in that shell.
 
 The rollback script:
+
 1. Verifies database integrity (ticket data is preserved)
 2. Verifies the local `SHADOW_MODE=true` attestation
 3. Logs the rollback event for audit trail

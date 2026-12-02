@@ -40,7 +40,7 @@ function parseArgs(argv: string[]): CliArgs {
         skipQualityCheck: false,
         announcement:
             "We've upgraded our support bot to provide faster, more accurate responses. " +
-            "If you notice any issues, please let us know!",
+            'If you notice any issues, please let us know!',
     };
 
     for (let i = 2; i < argv.length; i++) {
@@ -63,9 +63,7 @@ function parseArgs(argv: string[]): CliArgs {
 // ─── Step Execution ─────────────────────────────────────────────────────────
 
 function logStep(result: StepResult): void {
-    const icon = result.status === 'PASS' ? '[OK]'
-        : result.status === 'FAIL' ? '[FAIL]'
-        : '[SKIP]';
+    const icon = result.status === 'PASS' ? '[OK]' : result.status === 'FAIL' ? '[FAIL]' : '[SKIP]';
     console.log(`  ${icon} ${result.step}: ${result.message}`);
 }
 
@@ -76,13 +74,8 @@ export async function runHealthChecks(prisma: PrismaClient): Promise<StepResult>
         await prisma.$queryRaw`SELECT 1`;
 
         // Verify required env vars are set
-        const required = [
-            'DATABASE_URL',
-            'DISCORD_TOKEN',
-            'DISCORD_CLIENT_ID',
-            'GUILD_ID',
-        ];
-        const missing = required.filter(k => !process.env[k]);
+        const required = ['DATABASE_URL', 'DISCORD_TOKEN', 'DISCORD_CLIENT_ID', 'GUILD_ID'];
+        const missing = required.filter((k) => !process.env[k]);
         if (missing.length > 0) {
             return {
                 step,
@@ -232,10 +225,7 @@ export async function verifyTicketData(prisma: PrismaClient): Promise<StepResult
 
 // ─── Main ───────────────────────────────────────────────────────────────────
 
-export async function executeCutover(
-    prisma: PrismaClient,
-    args: CliArgs,
-): Promise<CutoverLog> {
+export async function executeCutover(prisma: PrismaClient, args: CliArgs): Promise<CutoverLog> {
     const log: CutoverLog = {
         startedAt: new Date(),
         completedAt: null,
