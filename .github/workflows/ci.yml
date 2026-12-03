@@ -225,75 +225,88 @@ jobs:
                   $PRISMA migrate deploy --schema packages/outpost/db/prisma/schema.prisma
                   echo "CI database restored."
 
-            - name: Verify the worker startup guard
+            - name: Verify the startup guard
               run: |
                   set -e
                   # Execute start.sh itself against a stub CLI. Nothing previously ran
                   # this script -- CI re-implemented its prisma calls in bash -- which is
                   # why a busybox-vs-GNU timeout exit-code difference sat in it unnoticed.
-                  # Every branch that decides whether the worker may boot is asserted here.
+                  # Every branch that decides whether a service may boot is asserted here.
+                  #
+                  # Both services are asserted, because they migrate the SAME database
+                  # and share one guard (packages/outpost/db/schema-drift-guard.sh). A
+                  # guard that only the worker ran would leave web free to serve
+                  # traffic against a schema the worker refuses to run against.
                   stub=$(mktemp); chmod +x "$stub"
                   printf '#!/bin/sh\nif [ "$1" = migrate ] && [ "$2" = diff ]; then exit "${DIFF_RC:-0}"; fi\nexit "${DEPLOY_RC:-0}"\n' > "$stub"
-                  script=$(mktemp)
-                  sed 's|^exec node apps/worker/dist/index.js|echo STARTED|' apps/worker/start.sh > "$script"
+                  guard="$PWD/packages/outpost/db/schema-drift-guard.sh"
 
-                  check() { # label expect_exit expect_started env...
-                      label=$1 want_rc=$2 want_started=$3; shift 3
-                      # set +e around the call: half these cases are SUPPOSED to exit
-                      # non-zero, and this step runs under `bash -e`, so the assignment
-                      # would abort the whole step on the first expected failure.
+                  for target in worker web; do
+                      echo "== $target =="
+                      script=$(mktemp)
+                      # The last line of each start.sh execs the service; replace it so
+                      # the script can run to completion without a built server.
+                      sed 's|^exec node .*|echo STARTED|' "apps/$target/start.sh" > "$script"
+
+                      check() { # label expect_exit expect_started env...
+                          label=$1 want_rc=$2 want_started=$3; shift 3
+                          # set +e around the call: half these cases are SUPPOSED to exit
+                          # non-zero, and this step runs under `bash -e`, so the assignment
+                          # would abort the whole step on the first expected failure.
+                          set +e
+                          out=$(env OUTPOST_PRISMA_CMD="$stub" OUTPOST_SCHEMA_GUARD_SCRIPT="$guard" "$@" sh "$script" 2>&1)
+                          rc=$?
+                          set -e
+                          case "$out" in *STARTED*) got=yes ;; *) got=no ;; esac
+                          if [ "$rc" != "$want_rc" ] || [ "$got" != "$want_started" ]; then
+                              echo "FATAL: $target: $label -> exit=$rc started=$got (wanted exit=$want_rc started=$want_started)"
+                              echo "$out"
+                              exit 1
+                          fi
+                          echo "  ok: $label"
+                      }
+
+                      check "clean schema boots"                 0 yes DIFF_RC=0
+                      check "drift blocks the boot"              1 no  DIFF_RC=2
+                      check "drift + override boots"             0 yes DIFF_RC=2 OUTPOST_ALLOW_SCHEMA_DRIFT=1
+                      check "drift + override=on boots"          0 yes DIFF_RC=2 OUTPOST_ALLOW_SCHEMA_DRIFT=on
+                      check "drift + unknown override blocks"    1 no  DIFF_RC=2 OUTPOST_ALLOW_SCHEMA_DRIFT=banana
+                      check "drift + override=0 blocks"          1 no  DIFF_RC=2 OUTPOST_ALLOW_SCHEMA_DRIFT=0
+                      # A check that could not RUN must be overridable too, or a CLI-level
+                      # breakage is an unbreakable crash loop under restartPolicyType=ALWAYS.
+                      check "tool failure blocks"                1 no  DIFF_RC=1
+                      check "tool failure + override boots"      0 yes DIFF_RC=1 OUTPOST_ALLOW_SCHEMA_DRIFT=1
+                      check "migrate deploy failure blocks"      1 no  DEPLOY_RC=1
+                      # A bad timeout value must not fail the step closed.
+                      check "non-numeric timeout still boots"    0 yes DIFF_RC=0 OUTPOST_STARTUP_STEP_TIMEOUT=abc
+                      check "timeout=0 means unbounded"          0 yes DIFF_RC=0 OUTPOST_STARTUP_STEP_TIMEOUT=0
+
+                      # Diagnostics must reach stderr, and an overridden boot must not page.
                       set +e
-                      out=$(env OUTPOST_PRISMA_CMD="$stub" "$@" sh "$script" 2>&1)
-                      rc=$?
+                      env OUTPOST_PRISMA_CMD="$stub" OUTPOST_SCHEMA_GUARD_SCRIPT="$guard" DIFF_RC=2 sh "$script" 2>/dev/null | grep -q FATAL
+                      leaked=$?
+                      env OUTPOST_PRISMA_CMD="$stub" OUTPOST_SCHEMA_GUARD_SCRIPT="$guard" DIFF_RC=1 OUTPOST_ALLOW_SCHEMA_DRIFT=1 sh "$script" 2>&1 >/dev/null | grep -q FATAL
+                      paged=$?
                       set -e
-                      case "$out" in *STARTED*) got=yes ;; *) got=no ;; esac
-                      if [ "$rc" != "$want_rc" ] || [ "$got" != "$want_started" ]; then
-                          echo "FATAL: $label -> exit=$rc started=$got (wanted exit=$want_rc started=$want_started)"
-                          echo "$out"
+                      if [ "$leaked" -eq 0 ]; then
+                          echo "FATAL: $target: diagnostics leaked to stdout."
                           exit 1
                       fi
-                      echo "  ok: $label"
-                  }
-
-                  check "clean schema boots"                 0 yes DIFF_RC=0
-                  check "drift blocks the boot"              1 no  DIFF_RC=2
-                  check "drift + override boots"             0 yes DIFF_RC=2 OUTPOST_ALLOW_SCHEMA_DRIFT=1
-                  check "drift + override=on boots"          0 yes DIFF_RC=2 OUTPOST_ALLOW_SCHEMA_DRIFT=on
-                  check "drift + unknown override blocks"    1 no  DIFF_RC=2 OUTPOST_ALLOW_SCHEMA_DRIFT=banana
-                  check "drift + override=0 blocks"          1 no  DIFF_RC=2 OUTPOST_ALLOW_SCHEMA_DRIFT=0
-                  # A check that could not RUN must be overridable too, or a CLI-level
-                  # breakage is an unbreakable crash loop under restartPolicyType=ALWAYS.
-                  check "tool failure blocks"                1 no  DIFF_RC=1
-                  check "tool failure + override boots"      0 yes DIFF_RC=1 OUTPOST_ALLOW_SCHEMA_DRIFT=1
-                  check "migrate deploy failure blocks"      1 no  DEPLOY_RC=1
-                  # A bad timeout value must not fail the step closed.
-                  check "non-numeric timeout still boots"    0 yes DIFF_RC=0 OUTPOST_STARTUP_STEP_TIMEOUT=abc
-                  check "timeout=0 means unbounded"          0 yes DIFF_RC=0 OUTPOST_STARTUP_STEP_TIMEOUT=0
-
-                  # Diagnostics must reach stderr, and an overridden boot must not page.
-                  set +e
-                  env OUTPOST_PRISMA_CMD="$stub" DIFF_RC=2 sh "$script" 2>/dev/null | grep -q FATAL
-                  leaked=$?
-                  env OUTPOST_PRISMA_CMD="$stub" DIFF_RC=1 OUTPOST_ALLOW_SCHEMA_DRIFT=1 sh "$script" 2>&1 >/dev/null | grep -q FATAL
-                  paged=$?
-                  set -e
-                  if [ "$leaked" -eq 0 ]; then
-                      echo "FATAL: diagnostics leaked to stdout."
-                      exit 1
-                  fi
-                  if [ "$paged" -eq 0 ]; then
-                      echo "FATAL: an overridden boot emitted FATAL and would page."
-                      exit 1
-                  fi
+                      if [ "$paged" -eq 0 ]; then
+                          echo "FATAL: $target: an overridden boot emitted FATAL and would page."
+                          exit 1
+                      fi
+                  done
                   echo "Startup guard behaves correctly across all branches."
 
             - name: Verify the pinned Prisma CLI matches the lockfile
               run: |
                   set -e
-                  # apps/worker/start.sh gates the worker's boot on this CLI's `migrate
-                  # diff` exit code, so a CLI that has drifted from @prisma/client can
-                  # report false drift and block every deploy with a message pointing at
-                  # the database. Keep the Dockerfile pin and the lockfile in lockstep.
+                  # apps/web/start.sh and apps/worker/start.sh gate their boot on this
+                  # CLI's `migrate diff` exit code, so a CLI that has drifted from
+                  # @prisma/client can report false drift and block every deploy with
+                  # a message pointing at the database. Keep the Dockerfile pin and the
+                  # lockfile in lockstep.
                   set -o pipefail
                   resolved=$(node "$(cd packages/outpost && node -p "require.resolve('prisma/build/index.js')")" --version | sed -n 's/^prisma *: *\([0-9][^ ]*\).*/\1/p' | head -1)
                   if [ -z "$resolved" ]; then
