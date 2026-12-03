@@ -71,21 +71,21 @@ export function createTrackerSyncHandler(engine: SyncEngine) {
 
         await context.reportProgress(40);
 
-        // Echo detection: compute hash and check before pushing
-        const payloadHash = engine.computeHash(ticketId, targetPlugin, action, changeData);
-        const isEcho = await engine.isEchoEvent(
-            ticketId,
-            'outpost',  // We are pushing FROM outpost TO target
-            targetPlugin,
-            payloadHash,
-        );
-
-        if (isEcho) {
-            return {
-                success: true,
-                data: { skipped: true, reason: 'echo detected' },
-            };
-        }
+        // NO echo check here, and that is deliberate.
+        //
+        // The guard belongs at the fan-out, in SyncEngine.onTicketChange: a
+        // change that comes back from a tracker is recognised there, before
+        // it is turned into a job. Checking here instead was wrong twice
+        // over. The guard used to look for a record in the reverse direction
+        // of the one a push is recorded in, so it never fired at all; and
+        // once it is fixed to look the right way, it would fire on the
+        // record this very job created — the engine writes a pending record
+        // before enqueueing — and the push would never happen.
+        //
+        // A job is a promise to push, and this handler keeps it. The
+        // operator-facing force sync enqueues jobs directly, without the
+        // engine, and expects every one of them to push.
+        const payloadHash = engine.computeHash(ticketId, action, changeData);
 
         await context.reportProgress(50);
 
@@ -107,9 +107,7 @@ export function createTrackerSyncHandler(engine: SyncEngine) {
 
             await context.reportProgress(100);
 
-            console.log(
-                `[TrackerSync] Pushed ${action} for ticket ${ticketId} to ${targetPlugin}`,
-            );
+            console.log(`[TrackerSync] Pushed ${action} for ticket ${ticketId} to ${targetPlugin}`);
 
             return {
                 success: true,

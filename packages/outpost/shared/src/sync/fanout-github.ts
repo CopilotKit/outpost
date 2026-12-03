@@ -43,22 +43,37 @@ export async function fanoutStatusChange(
     status: TicketStatus,
     sourcePlugin: string,
 ): Promise<GitHubFanoutResult> {
-    const hash = EchoGuard.computeHash({ entityId: link.ticketId, action: 'status_change', status });
+    const hash = EchoGuard.computeHash({
+        entityId: link.ticketId,
+        action: 'status_change',
+        status,
+    });
 
-    if (!await deps.echoGuard.shouldSync(sourcePlugin, 'github', link.ticketId, hash)) {
+    if (!(await deps.echoGuard.shouldSync('github', link.ticketId, hash))) {
         return { pushed: false, action: 'status_change', skippedReason: 'echo detected' };
     }
 
     try {
         await deps.adapter.pushStatusChange(link, status);
         await deps.echoGuard.recordSync(
-            sourcePlugin, 'github', link.ticketId, 'status_change', hash, 'success',
+            sourcePlugin,
+            'github',
+            link.ticketId,
+            'status_change',
+            hash,
+            'success',
         );
         return { pushed: true, action: 'status_change' };
     } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         await deps.echoGuard.recordSync(
-            sourcePlugin, 'github', link.ticketId, 'status_change', hash, 'failure', message,
+            sourcePlugin,
+            'github',
+            link.ticketId,
+            'status_change',
+            hash,
+            'failure',
+            message,
         );
         return { pushed: false, action: 'status_change', error: message };
     }
@@ -75,20 +90,31 @@ export async function fanoutComment(
 ): Promise<GitHubFanoutResult> {
     const hash = EchoGuard.computeHash({ entityId: link.ticketId, action: 'comment', comment });
 
-    if (!await deps.echoGuard.shouldSync(sourcePlugin, 'github', link.ticketId, hash)) {
+    if (!(await deps.echoGuard.shouldSync('github', link.ticketId, hash))) {
         return { pushed: false, action: 'comment', skippedReason: 'echo detected' };
     }
 
     try {
         await deps.adapter.pushComment(link, comment);
         await deps.echoGuard.recordSync(
-            sourcePlugin, 'github', link.ticketId, 'comment', hash, 'success',
+            sourcePlugin,
+            'github',
+            link.ticketId,
+            'comment',
+            hash,
+            'success',
         );
         return { pushed: true, action: 'comment' };
     } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         await deps.echoGuard.recordSync(
-            sourcePlugin, 'github', link.ticketId, 'comment', hash, 'failure', message,
+            sourcePlugin,
+            'github',
+            link.ticketId,
+            'comment',
+            hash,
+            'failure',
+            message,
         );
         return { pushed: false, action: 'comment', error: message };
     }
@@ -105,20 +131,31 @@ export async function fanoutLabels(
 ): Promise<GitHubFanoutResult> {
     const hash = EchoGuard.computeHash({ entityId: link.ticketId, action: 'label_change', labels });
 
-    if (!await deps.echoGuard.shouldSync(sourcePlugin, 'github', link.ticketId, hash)) {
+    if (!(await deps.echoGuard.shouldSync('github', link.ticketId, hash))) {
         return { pushed: false, action: 'label_change', skippedReason: 'echo detected' };
     }
 
     try {
         await deps.adapter.pushLabels(link, labels);
         await deps.echoGuard.recordSync(
-            sourcePlugin, 'github', link.ticketId, 'label_change', hash, 'success',
+            sourcePlugin,
+            'github',
+            link.ticketId,
+            'label_change',
+            hash,
+            'success',
         );
         return { pushed: true, action: 'label_change' };
     } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         await deps.echoGuard.recordSync(
-            sourcePlugin, 'github', link.ticketId, 'label_change', hash, 'failure', message,
+            sourcePlugin,
+            'github',
+            link.ticketId,
+            'label_change',
+            hash,
+            'failure',
+            message,
         );
         return { pushed: false, action: 'label_change', error: message };
     }
@@ -157,6 +194,10 @@ export async function fanoutToGitHub(
             return { pushed: false, action: 'label_change', skippedReason: 'no labels provided' };
 
         default:
-            return { pushed: false, action: change.action, skippedReason: `unsupported action: ${change.action}` };
+            return {
+                pushed: false,
+                action: change.action,
+                skippedReason: `unsupported action: ${change.action}`,
+            };
     }
 }
