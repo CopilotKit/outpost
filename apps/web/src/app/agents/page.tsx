@@ -85,7 +85,7 @@ export default function AgentsPage() {
         <div>
             <PageHeader
                 title="Agents"
-                description="Configure and monitor AI agents for automated support operations."
+                description="Configure and monitor AI agents for automated support operations. Manual runs are not available yet — see outpost#218."
                 icon={Bot}
                 breadcrumbs={[{ label: 'Agents' }]}
             />
@@ -121,6 +121,10 @@ export default function AgentsPage() {
 
             {/* Table */}
             <div className="rounded-lg border border-border bg-card">
+                {/* Manual runs have no execution framework behind them yet: the
+                    API answers 501 instead of pretending a run was queued, so
+                    the button is disabled rather than offering a run that
+                    cannot happen. */}
                 {loading ? (
                     <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -132,6 +136,7 @@ export default function AgentsPage() {
                         onRun={handleRun}
                         onEdit={handleEdit}
                         onDelete={handleDelete}
+                        runsAvailable={false}
                     />
                 )}
             </div>
