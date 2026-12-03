@@ -41,7 +41,7 @@ export const AI_DISCLAIMER_REVIEWED = `${AI_DISCLAIMER} A member of our team wil
 
 /**
  * The whole formatted response as one string, for a sink that holds exactly one:
- * the durable `suggestedResponse`, the shadow record, the string stream.
+ * the shadow record, the string stream.
  *
  * Reads {@link FormattedResponse.completeText} when the formatter composed one —
  * the web split is the only case, and it is the only correct serialization of it,
