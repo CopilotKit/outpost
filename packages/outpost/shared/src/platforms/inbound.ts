@@ -108,8 +108,16 @@ function isUniqueConstraintError(err: unknown): boolean {
 
 /**
  * Map TicketSource to PlatformTarget for job payloads.
+ *
+ * Exported so a producer that builds a job payload outside the handler — the
+ * GitHub app's issue-comment webhook — resolves the same target the handler
+ * does, rather than repeating the mapping a third time.
+ *
+ * Takes the source as a string because Prisma's generated `TicketSource` is a
+ * union of string literals, not this package's enum, and the two carry the
+ * same values.
  */
-function toPlatformTarget(source: TicketSource): string {
+export function toPlatformTarget(source: string): string {
     switch (source) {
         case TicketSource.DISCORD:
             return 'discord';
