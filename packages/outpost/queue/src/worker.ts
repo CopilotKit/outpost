@@ -637,6 +637,11 @@ export class Worker {
     private async claimAndProcessJobs(limit: number): Promise<number> {
         // Use raw query with SKIP LOCKED for safe concurrent job processing.
         // This atomically selects and locks pending jobs that are ready to run.
+        // Without concurrencyByType this is the claim path every default Worker
+        // takes, so it must not take work this replica cannot handle. A job for
+        // an unregistered type would otherwise become a terminal no-handler
+        // failure here instead of remaining pending for a replica that has it.
+        const registeredTypes = Array.from(this.handlers.keys());
         const jobs = await prisma.$queryRaw<Array<ClaimedJob>>`
             UPDATE "Job"
             SET status = 'PROCESSING', "lockedAt" = NOW(),
@@ -650,6 +655,7 @@ export class Worker {
             WHERE id IN (
                 SELECT id FROM "Job"
                 WHERE status = 'PENDING'
+                AND type = ANY(${registeredTypes}::text[])
                 AND "runAt" <= NOW()
                 ORDER BY "runAt" ASC
                 LIMIT ${limit}
