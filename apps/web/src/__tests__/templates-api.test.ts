@@ -232,6 +232,19 @@ describe('template persistence and preview (outpost#226)', () => {
             expect(mockOverrideUpsert).toHaveBeenCalledTimes(1);
         });
 
+        it('accepts the spaced spelling of the accept link', async () => {
+            // `interpolate` trims whitespace inside the braces, so this body
+            // renders a working link — rejecting it on save would 400 a
+            // template that is actually fine.
+            const res = await putTemplate(
+                jsonRequest({ subject: 'Invitation', body: 'Accept: {{ invite.url }}' }),
+                routeParams('invite'),
+            );
+
+            expect(res.status).toBe(200);
+            expect(mockOverrideUpsert).toHaveBeenCalledTimes(1);
+        });
+
         it('rejects an oversized body', async () => {
             const res = await putTemplate(
                 jsonRequest({ subject: 's', body: 'x'.repeat(100_001) }),

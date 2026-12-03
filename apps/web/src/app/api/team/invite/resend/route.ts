@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@copilotkit/outpost/db';
 import { requireAdmin } from '@/lib/require-admin';
 import { sendEmail } from '@copilotkit/outpost/shared/server';
-import { findTemplateOverride } from '@/lib/template-override';
+import { findSendableTemplateOverride } from '@/lib/template-override';
 
 export async function POST(request: Request) {
     const { error } = await requireAdmin();
@@ -56,7 +56,7 @@ export async function POST(request: Request) {
             const emailResult = await sendEmail({
                 to: member.email,
                 template: 'invite',
-                dbLookup: findTemplateOverride,
+                dbLookup: findSendableTemplateOverride,
                 context: {
                     org: {
                         name: org?.name || 'Outpost',

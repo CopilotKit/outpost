@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireSession, requireAdmin } from '@/lib/require-admin';
 import { prisma } from '@copilotkit/outpost/db';
 import { isKnownTemplateSlug, loadTemplate } from '@copilotkit/outpost/shared/server';
-import { findTemplateOverride } from '@/lib/template-override';
+import { findTemplateOverride, hasInviteUrl } from '@/lib/template-override';
 
 /** Bounds on stored template content. The subject becomes an email header downstream. */
 const SUBJECT_MAX = 500;
@@ -113,7 +113,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
         return NextResponse.json({ error: 'Template not found' }, { status: 404 });
     }
 
-    if (slug === 'invite' && !templateBody.includes('{{invite.url}}')) {
+    // The renderer trims whitespace inside the braces, so `{{ invite.url }}`
+    // produces a working link — the check has to accept every spelling
+    // `interpolate` does, which is what hasInviteUrl shares with the send path.
+    if (slug === 'invite' && !hasInviteUrl(templateBody)) {
         return NextResponse.json(
             { error: 'The invitation accept link {{invite.url}} is required in the body' },
             { status: 400 },

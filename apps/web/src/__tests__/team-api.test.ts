@@ -145,9 +145,16 @@ describe('Team API', () => {
 
         try {
             for (const saved of [true, false]) {
+                // Clear per pass: toHaveBeenCalledWith is satisfied by any
+                // earlier call, so without this the second pass would pass on
+                // the first pass's lookups alone.
+                mockTemplateOverrideFindUnique.mockClear();
                 mockTemplateOverrideFindUnique.mockResolvedValue(
                     saved
-                        ? { subject: 'Custom {{org.name}}', body: 'Hello {{member.name}}' }
+                        ? {
+                              subject: 'Custom {{org.name}}',
+                              body: 'Hello {{member.name}} — accept at {{invite.url}}',
+                          }
                         : null,
                 );
                 const deliveriesBefore = delivered.mock.calls.length;
@@ -188,9 +195,13 @@ describe('Team API', () => {
                     if (saved) {
                         expect(message.subject).toBe('Custom Example Org');
                         expect(message.text).toContain('Hello person');
+                        // The saved override carries the accept link, so the
+                        // delivered email must contain the real invite URL.
+                        expect(message.text).toContain('/invite/accept?token=');
                     } else {
                         expect(message.subject).toBe("You've been invited to join Example Org");
                         expect(message.text).toContain("You've been invited to join");
+                        expect(message.text).toContain('/invite/accept?token=');
                     }
                 }
             }
@@ -198,6 +209,59 @@ describe('Team API', () => {
             vi.mocked(sendEmail)
                 .mockReset()
                 .mockResolvedValue({ success: true, method: 'console' });
+        }
+    });
+
+    it('falls back to the on-disk invite template when the saved override lacks the accept link', async () => {
+        const actual = await vi.importActual<typeof import('@copilotkit/outpost/shared/server')>(
+            '@copilotkit/outpost/shared/server',
+        );
+        const delivered = vi.fn().mockResolvedValue({ id: 'mail-1' });
+        vi.mocked(sendEmail).mockImplementation((options) =>
+            actual.sendEmail({ ...options, transport: { send: delivered } }),
+        );
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        mockGetServerSession.mockResolvedValue(adminSession());
+        mockOrganizationFindFirst.mockResolvedValue({
+            name: 'Example Org',
+            email: 'org@example.test',
+        });
+        mockTeamMemberCreate.mockResolvedValue({
+            id: 'm1',
+            email: 'person@example.test',
+            role: 'MEMBER',
+            status: 'INVITED',
+        });
+        mockTeamMemberFindUnique
+            .mockResolvedValueOnce(null) // no existing member with this email
+            .mockResolvedValueOnce({ name: 'Admin' }); // inviter lookup
+        // A row saved before the PUT check existed never went through it, so
+        // it can lack the accept link the send path requires.
+        mockTemplateOverrideFindUnique.mockResolvedValue({
+            subject: 'Custom {{org.name}}',
+            body: 'Hello {{member.name}}',
+        });
+
+        try {
+            const res = await invitePost(
+                jsonRequest('http://localhost:3000/api/team/invite', {
+                    email: 'person@example.test',
+                }),
+            );
+
+            expect(res.status).toBe(200);
+            expect(delivered).toHaveBeenCalledTimes(1);
+            const message = delivered.mock.calls[0][0];
+            // The link-less override is skipped, so the on-disk template —
+            // which carries the accept link — is what actually goes out.
+            expect(message.subject).toBe("You've been invited to join Example Org");
+            expect(message.text).toContain('/invite/accept?token=');
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('{{invite.url}}'));
+        } finally {
+            vi.mocked(sendEmail)
+                .mockReset()
+                .mockResolvedValue({ success: true, method: 'console' });
+            warn.mockRestore();
         }
     });
 
