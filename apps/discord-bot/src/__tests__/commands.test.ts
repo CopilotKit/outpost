@@ -30,7 +30,8 @@ function makeInteraction(
         guildId?: string;
         /** What `client.channels.fetch` resolves for the ticket's thread. */
         threadGuildId?: string | null;
-        fetchFails?: boolean;
+        /** What `client.channels.fetch` rejects with, when set. */
+        fetchError?: Error;
     } = {},
 ) {
     const {
@@ -39,7 +40,7 @@ function makeInteraction(
         channelId = 'thread-123',
         guildId = 'guild-1',
         threadGuildId = guildId,
-        fetchFails = false,
+        fetchError,
     } = options;
 
     return {
@@ -47,8 +48,8 @@ function makeInteraction(
         guildId,
         client: {
             channels: {
-                fetch: fetchFails
-                    ? vi.fn().mockRejectedValue(new Error('Unknown Channel'))
+                fetch: fetchError
+                    ? vi.fn().mockRejectedValue(fetchError)
                     : vi
                           .fn()
                           .mockResolvedValue(
@@ -94,6 +95,7 @@ describe('handleAssign', () => {
             )) as never);
         vi.mocked(prisma.teamMember.findUnique).mockResolvedValue({
             id: 'tm-1',
+            status: 'ACTIVE',
         } as ReturnType<typeof prisma.teamMember.findUnique> extends Promise<infer T> ? T : never);
     });
 
@@ -215,7 +217,7 @@ describe('handleAssign', () => {
         expect(prisma.ticket.update).not.toHaveBeenCalled();
     });
 
-    it('rejects an explicit ticket ID whose thread cannot be fetched', async () => {
+    it('rejects an explicit ticket ID whose thread is gone', async () => {
         vi.mocked(prisma.ticket.findUnique).mockResolvedValue(
             TICKET as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T>
                 ? T
@@ -227,7 +229,8 @@ describe('handleAssign', () => {
                 user: { tag: 'Engineer#1234', id: 'eng-1' },
                 ticket: 'TKT-AB12',
             },
-            fetchFails: true,
+            // DiscordAPIError 10003: Unknown Channel.
+            fetchError: Object.assign(new Error('Unknown Channel'), { code: 10003 }),
         });
 
         await handleAssign(interaction);
@@ -235,6 +238,75 @@ describe('handleAssign', () => {
         expect(interaction.reply).toHaveBeenCalledWith(
             expect.objectContaining({
                 content: expect.stringContaining('No ticket found'),
+                ephemeral: true,
+            }),
+        );
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects an explicit ticket ID when the thread fetch resolves null', async () => {
+        vi.mocked(prisma.ticket.findUnique).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T>
+                ? T
+                : never,
+        );
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+            threadGuildId: null,
+        });
+
+        await handleAssign(interaction);
+
+        expect(interaction.reply).toHaveBeenCalledWith(
+            expect.objectContaining({
+                content: expect.stringContaining('No ticket found'),
+                ephemeral: true,
+            }),
+        );
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('surfaces transient Discord API failures instead of claiming no ticket', async () => {
+        vi.mocked(prisma.ticket.findUnique).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T>
+                ? T
+                : never,
+        );
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+            fetchError: new Error('rate limited'),
+        });
+
+        await expect(handleAssign(interaction)).rejects.toThrow('rate limited');
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects invokers whose team membership is disabled', async () => {
+        vi.mocked(prisma.teamMember.findUnique).mockResolvedValue({
+            id: 'tm-1',
+            status: 'DISABLED',
+        } as ReturnType<typeof prisma.teamMember.findUnique> extends Promise<infer T> ? T : never);
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+        });
+
+        await handleAssign(interaction);
+
+        expect(interaction.reply).toHaveBeenCalledWith(
+            expect.objectContaining({
+                content: expect.stringContaining('Only team members'),
                 ephemeral: true,
             }),
         );

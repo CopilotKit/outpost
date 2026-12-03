@@ -16,10 +16,14 @@ async function ticketInThisGuild(
     try {
         const thread = await interaction.client.channels.fetch(ticket.sourceId);
         return thread !== null && 'guildId' in thread && thread.guildId === interaction.guildId;
-    } catch {
-        // Deleted thread or missing access — treat the ticket as unreachable
-        // rather than guessing.
-        return false;
+    } catch (error) {
+        // Only "the channel is gone" (10003 Unknown Channel, 10004 Unknown
+        // Guild) means the ticket is unreachable. A rate limit or API failure
+        // is transient — let it surface as an error rather than claim the
+        // ticket does not exist.
+        const code = (error as { code?: number } | null)?.code;
+        if (code === 10003 || code === 10004) return false;
+        throw error;
     }
 }
 
