@@ -4,14 +4,12 @@ import { TicketSource, buildTicketSourceId, truncate } from '@copilotkit/outpost
 import type { ThreadChannel, Message } from 'discord.js';
 
 /**
- * Shadow mode lets Outpost run against a live server without posting replies.
+ * Shadow-mode handlers for the Discord bot.
  *
- * When SHADOW_MODE=true:
- *   - Tickets are created in the Outpost DB as normal
- *   - AI responses are generated but NOT posted to Discord
- *   - Shadow responses are logged so their quality can be reviewed
- *
- * Use it to validate responses on a server before Outpost answers there.
+ * When SHADOW_MODE=true, the bot records tickets through these handlers instead
+ * of the normal ingest flow. The AI response is held back by the worker, which
+ * reads SHADOW_MODE itself, so set the flag on the worker too. See "Shadow mode
+ * (staging safety)" in docs/deployment.md.
  */
 export function isShadowMode(): boolean {
     return process.env.SHADOW_MODE === 'true';
