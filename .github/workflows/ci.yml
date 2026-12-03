@@ -297,6 +297,28 @@ jobs:
                           exit 1
                       fi
                   done
+
+                  # A sourced library must not change its caller's errexit setting.
+                  OUTPOST_PRISMA_CMD="$stub" sh -c '
+                      set +e
+                      . "$1"
+                      outpost_migrate_and_verify
+                      case $- in *e*) exit 1 ;; esac
+                  ' sh "$guard"
+
+                  # Exercise the actual BusyBox timeout used in the images. Its TERM
+                  # timeout can return 0 if the child catches TERM and exits cleanly.
+                  docker run --rm -v "$PWD:/src:ro" node:24-alpine sh -c '
+                      printf "#!/bin/sh\nif [ \"\$2\" = diff ]; then trap '\''exit 0'\'' TERM; while :; do :; done; fi\n" > /tmp/prisma-stub
+                      chmod +x /tmp/prisma-stub
+                      for target in web worker; do
+                          if OUTPOST_PRISMA_CMD=/tmp/prisma-stub OUTPOST_STARTUP_STEP_TIMEOUT=1 sh "/src/apps/$target/start.sh" > /tmp/guard-out 2>&1; then
+                              printf "FATAL: %s accepted a timed-out check\n" "$target"
+                              exit 1
+                          fi
+                          grep -q "timed out" /tmp/guard-out || { cat /tmp/guard-out; exit 1; }
+                      done
+                  '
                   echo "Startup guard behaves correctly across all branches."
 
             - name: Verify the pinned Prisma CLI matches the lockfile

@@ -119,17 +119,19 @@ outpost_resolve_step_timeout() {
     esac
 
     if [ "$OUTPOST_UNBOUNDED" = no ] && command -v timeout >/dev/null 2>&1; then
-        # -k so a child that traps SIGTERM (the prisma CLI does, for engine cleanup) is
-        # still killed: busybox otherwise signals and then waits for it anyway, which
-        # means no bound at all. And busybox reports a timeout as 128+SIGTERM = 143,
-        # not GNU coreutils' 124 — normalise here so callers can test one value.
+        # BusyBox returns the child's exit status even after a timeout. A child
+        # that catches TERM and exits 0 could therefore falsely pass verification.
+        # KILL cannot be caught; normalize its status alongside GNU's timeout status.
         outpost_run_step() {
-            timeout -k 10 "$OUTPOST_STEP_TIMEOUT" "$@"
-            _st=$?
-            if [ "$_st" -eq 143 ] || [ "$_st" -eq 137 ]; then
-                return 124
+            if timeout -s KILL "$OUTPOST_STEP_TIMEOUT" "$@"; then
+                return 0
+            else
+                _st=$?
+                if [ "$_st" -eq 137 ]; then
+                    return 124
+                fi
+                return "$_st"
             fi
-            return "$_st"
         }
     else
         # Not the deployed path (busybox provides timeout in node:*-alpine), but a
@@ -168,10 +170,11 @@ outpost_migrate_and_verify() {
     outpost_resolve_step_timeout
 
     echo "[$OUTPOST_SERVICE] Running database migrations..."
-    set +e
-    $OUTPOST_PRISMA_CMD migrate deploy --schema "$OUTPOST_SCHEMA_PATH"
-    DEPLOY_STATUS=$?
-    set -e
+    if $OUTPOST_PRISMA_CMD migrate deploy --schema "$OUTPOST_SCHEMA_PATH"; then
+        DEPLOY_STATUS=0
+    else
+        DEPLOY_STATUS=$?
+    fi
 
     if [ "$DEPLOY_STATUS" -ne 0 ]; then
         # A migrate deploy failure is far more common than drift and, left to bare
@@ -196,13 +199,14 @@ outpost_migrate_and_verify() {
     # timeout. The deploy log is the sole channel.
     OUTPOST_SCHEMA_VERIFIED=yes
     echo "[$OUTPOST_SERVICE] Checking for schema drift..."
-    set +e
-    outpost_run_step $OUTPOST_PRISMA_CMD migrate diff \
+    if outpost_run_step $OUTPOST_PRISMA_CMD migrate diff \
         --from-schema-datasource "$OUTPOST_SCHEMA_PATH" \
         --to-schema-datamodel "$OUTPOST_SCHEMA_PATH" \
-        --exit-code
-    DRIFT_STATUS=$?
-    set -e
+        --exit-code; then
+        DRIFT_STATUS=0
+    else
+        DRIFT_STATUS=$?
+    fi
 
     if [ "$DRIFT_STATUS" -eq 2 ]; then
         if outpost_drift_override_set; then
