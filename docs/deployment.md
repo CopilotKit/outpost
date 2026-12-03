@@ -337,6 +337,21 @@ outlasts the lock timeout — a restart clears it. Worth knowing before adding a
 migrating service, and worth consolidating onto a single migrate step (or a release-phase
 job) if migrations grow long.
 
+Both services then check that the database they ended up with really matches
+`schema.prisma`, using the shared guard in `packages/outpost/db/schema-drift-guard.sh`.
+`migrate deploy` only compares the migrations directory against the `_prisma_migrations`
+bookkeeping table and never inspects the schema itself, so a migration recorded as applied
+but never executed is invisible to it. Production ran in exactly that state for nine days in
+August 2026 — every deploy failed with nothing but "1/1 replicas never became healthy".
+
+Any difference is fatal, in **both** services: a guard only one of them applied would leave
+the other serving traffic against a schema the guarded service refuses to run against.
+`OUTPOST_ALLOW_SCHEMA_DRIFT=1` is the incident release valve — it starts the service
+anyway, with warnings — and `OUTPOST_STARTUP_STEP_TIMEOUT` bounds the check so a
+black-holing database cannot hang the boot without saying why. CI runs the same comparison
+against a real database on every PR, and exercises every branch of the guard against a stub
+CLI.
+
 To apply migrations by hand (e.g. against a fresh local database):
 
 ```bash
