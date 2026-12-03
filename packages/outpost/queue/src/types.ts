@@ -191,6 +191,11 @@ export interface JobResult {
      * behaves exactly as before.
      */
     retryable?: boolean;
+    /**
+     * Minimum delay before retrying a retryable failure. The worker still
+     * applies its normal exponential backoff when that is longer.
+     */
+    retryAfterMs?: number;
 }
 
 // ─── Options ────────────────────────────────────────────────────────────────
