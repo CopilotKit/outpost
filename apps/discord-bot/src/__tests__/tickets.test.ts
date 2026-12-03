@@ -33,7 +33,9 @@ describe('findTicketByThreadId', () => {
     it('returns the ticket when found', async () => {
         const ticket = { id: 'ticket-1', source: 'DISCORD', sourceId: 'thread-123' };
         vi.mocked(prisma.ticket.findFirst).mockResolvedValue(
-            ticket as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T> ? T : never,
+            ticket as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T>
+                ? T
+                : never,
         );
 
         expect(await findTicketByThreadId('thread-123')).toEqual(ticket);
@@ -61,19 +63,43 @@ describe('isTeamMember', () => {
         vi.clearAllMocks();
     });
 
-    it('returns true when the user maps to a TeamMember', async () => {
+    it('returns true when the user maps to an active TeamMember', async () => {
         vi.mocked(prisma.user.findFirst).mockResolvedValue({
             id: 'u-1',
             email: 'team@copilotkit.ai',
         } as ReturnType<typeof prisma.user.findFirst> extends Promise<infer T> ? T : never);
         vi.mocked(prisma.teamMember.findUnique).mockResolvedValue({
             id: 'tm-1',
+            status: 'ACTIVE',
         } as ReturnType<typeof prisma.teamMember.findUnique> extends Promise<infer T> ? T : never);
 
         expect(await isTeamMember('discord-user-1')).toBe(true);
         expect(prisma.user.findFirst).toHaveBeenCalledWith({
             where: { externalId: 'discord-user-1', source: 'DISCORD' },
         });
+    });
+
+    it.each(['DISABLED', 'INVITED'] as const)('returns false for a %s member', async (status) => {
+        vi.mocked(prisma.user.findFirst).mockResolvedValue({
+            id: 'u-1',
+            email: 'team@copilotkit.ai',
+        } as ReturnType<typeof prisma.user.findFirst> extends Promise<infer T> ? T : never);
+        vi.mocked(prisma.teamMember.findUnique).mockResolvedValue({
+            id: 'tm-1',
+            status,
+        } as ReturnType<typeof prisma.teamMember.findUnique> extends Promise<infer T> ? T : never);
+
+        expect(await isTeamMember('discord-user-1')).toBe(false);
+    });
+
+    it('returns false when no TeamMember row exists', async () => {
+        vi.mocked(prisma.user.findFirst).mockResolvedValue({
+            id: 'u-1',
+            email: 'team@copilotkit.ai',
+        } as ReturnType<typeof prisma.user.findFirst> extends Promise<infer T> ? T : never);
+        vi.mocked(prisma.teamMember.findUnique).mockResolvedValue(null);
+
+        expect(await isTeamMember('discord-user-1')).toBe(false);
     });
 
     it('returns false when no User row exists', async () => {
