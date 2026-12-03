@@ -19,10 +19,12 @@ const WORKER_HEALTH: WorkerHealthStatus = {
     running: true,
     activeJobCount: 2,
     activeJobsByType: { AI_RESPONSE: 2 },
+    maxConcurrency: 2,
     lastPollTime: new Date(NOW - 1_000),
     pollStartedAt: null,
     lastPollCompletedAt: new Date(NOW - 1_000),
     overdueJobCount: 0,
+    orphanedHandlerCount: 0,
     lastJobSettledAt: new Date(NOW - 1_000),
     pollFailingSince: null,
     consecutivePollFailures: 0,
@@ -193,6 +195,34 @@ describe('buildHealthResponse', () => {
             expect(statusCode).toBe(503);
             expect(body.status).toBe('stalled');
             expect(body.error).toContain('outlived their own timeout');
+        });
+
+        it('reports 503 when orphaned handlers fill the worker concurrency ceiling', () => {
+            const orphaned: WorkerHealthStatus = {
+                ...WORKER_HEALTH,
+                activeJobCount: 0,
+                orphanedHandlerCount: WORKER_HEALTH.maxConcurrency,
+            };
+
+            const { statusCode, body } = buildHealthResponse({ phase: 'ready' }, orphaned, NOW);
+
+            expect(statusCode).toBe(503);
+            expect(body.status).toBe('stalled');
+            expect(body.error).toContain('timed out but are still running');
+        });
+
+        it('keeps serving while orphaned handlers are below the concurrency ceiling', () => {
+            const orphaned: WorkerHealthStatus = {
+                ...WORKER_HEALTH,
+                activeJobCount: 0,
+                maxConcurrency: 2,
+                orphanedHandlerCount: 1,
+            };
+
+            const { statusCode, body } = buildHealthResponse({ phase: 'ready' }, orphaned, NOW);
+
+            expect(statusCode).toBe(200);
+            expect(body.orphanedHandlerCount).toBe(1);
         });
 
         // Ordering test: overdue is checked BEFORE any timing branch, so a
