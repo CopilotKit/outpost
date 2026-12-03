@@ -8,6 +8,10 @@
             "types": "./db/dist/index.d.ts",
             "import": "./db/dist/index.js"
         },
+        "./db/seed": {
+            "types": "./db/dist/seed.d.ts",
+            "import": "./db/dist/seed.js"
+        },
         "./ai": {
             "types": "./ai/dist/index.d.ts",
             "import": "./ai/dist/index.js"
@@ -40,7 +44,7 @@
         "test": "vitest run",
         "db:generate": "prisma generate --schema=db/prisma/schema.prisma",
         "db:push": "prisma db push --schema=db/prisma/schema.prisma",
-        "db:seed": "tsx db/src/seed.ts",
+        "db:seed": "tsx db/src/seed-cli.ts",
         "db:studio": "prisma studio --schema=db/prisma/schema.prisma"
     },
     "dependencies": {
@@ -73,6 +77,6 @@
     },
     "prisma": {
         "schema": "db/prisma/schema.prisma",
-        "seed": "tsx db/src/seed.ts"
+        "seed": "tsx db/src/seed-cli.ts"
     }
 }
