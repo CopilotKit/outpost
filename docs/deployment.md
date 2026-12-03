@@ -237,15 +237,16 @@ to verify agent behavior without replying to real users.
 `SHADOW_MODE` is read by **more than one service**, and each one gates a different point
 in the flow. Set it consistently across an environment rather than on a single service:
 
-| Service               | What the flag changes                                                                                                                                                                                                                                                                                                                         |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `outpost-discord-bot` | At ingest. `thread-create.ts` and `message-create.ts` call `isShadowMode()` and divert to `handleShadowThreadCreate` / `handleShadowMessage`, recording the ticket and a shadow response silently instead of running the normal visible flow (`src/lib/shadow-mode.ts`).                                                                      |
-| `outpost-worker`      | At post-back. The `AI_RESPONSE` handler checks the flag immediately before `adapter.postResponse` and persists the response as a shadow `Message` row instead of posting (`queue/src/handlers/ai-response.ts`). Also gates `ONBOARDING_DIGEST`, which posts a daily digest straight to Discord via `DISCORD_DIGEST_CHANNEL_ID` over raw REST. |
+| Service               | What the flag changes                                                                                                                                                                                                                                                                                                                                     |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `outpost-discord-bot` | At ingest. `thread-create.ts` and `message-create.ts` call `isShadowMode()` and divert to `handleShadowThreadCreate` / `handleShadowMessage`, recording the new ticket or reply (and, for a new thread, queueing its AI response) instead of running the normal flow (`src/lib/shadow-mode.ts`). The shadow response row itself is written by the worker. |
+| `outpost-worker`      | At post-back. The `AI_RESPONSE` handler checks the flag immediately before `adapter.postResponse` and persists the response as a shadow `Message` row instead of posting (`queue/src/handlers/ai-response.ts`). Also gates `ONBOARDING_DIGEST`, which posts a daily digest straight to Discord via `DISCORD_DIGEST_CHANNEL_ID` over raw REST.             |
 
-For Discord either gate alone is enough to stop a post, so they are belt-and-braces. The
-worker's gate is the one that covers **every** platform (GitHub, Slack, Teams) plus the
-digest job, because that is where the adapter call lives — so a staging environment must
-have it set on `outpost-worker`, not only on a bot.
+The bot's gate does not stop the AI response: for a new thread the bot still queues the
+`AI_RESPONSE` job, and a worker without the flag posts it. The worker's gate is the one that
+covers **every** platform (GitHub, Slack, Teams) plus the digest job, because that is where
+the adapter call lives — so a staging environment must have it set on `outpost-worker`, not
+only on a bot.
 
 When adding any new outbound post path, check `SHADOW_MODE` before posting — otherwise
 staging will deliver to real users regardless of the flag.
