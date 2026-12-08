@@ -4,7 +4,7 @@
     // EVERY package, so a file listed here busts build and test caches too. tsconfig.json
     // qualifies — everything builds and typechecks against it. The ESLint config does not,
     // and lives on the lint task's `inputs` instead; it cannot change a build or test result,
-    // which is the same reason .prettierrc and the root vitest.config.ts are absent.
+    // which is the same reason .prettierrc is absent.
     "globalDependencies": ["tsconfig.json"],
     // Pinned rather than relying on turbo 2's default, so the reasoning below cannot be
     // invalidated by a future change to that default: in strict mode a task sees only the

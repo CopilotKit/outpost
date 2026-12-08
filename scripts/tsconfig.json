@@ -11,6 +11,5 @@
         "noEmit": true,
         "forceConsistentCasingInFileNames": true
     },
-    "include": ["**/*.ts"],
-    "exclude": ["__tests__"]
+    "include": ["**/*.ts"]
 }
