@@ -14,6 +14,7 @@ const mockInviteTokenCreate = vi.fn();
 const mockInviteTokenUpdate = vi.fn();
 const mockInviteTokenDeleteMany = vi.fn();
 const mockOrganizationFindFirst = vi.fn();
+const mockTemplateOverrideFindUnique = vi.fn();
 const mockTransaction = vi.fn();
 
 vi.mock('@copilotkit/outpost/db', () => ({
@@ -35,6 +36,9 @@ vi.mock('@copilotkit/outpost/db', () => ({
         },
         organization: {
             findFirst: (...args: unknown[]) => mockOrganizationFindFirst(...args),
+        },
+        templateOverride: {
+            findUnique: (...args: unknown[]) => mockTemplateOverrideFindUnique(...args),
         },
         $transaction: (...args: unknown[]) => mockTransaction(...args),
     },
@@ -60,6 +64,7 @@ vi.mock('next-auth', () => ({
 
 // ─── Import route handlers ─────────────────────────────────────────────────
 
+import { sendEmail } from '@copilotkit/outpost/shared/server';
 import { POST as invitePost } from '@/app/api/team/invite/route';
 import { GET as teamGet } from '@/app/api/team/route';
 import { PATCH as memberPatch, DELETE as memberDelete } from '@/app/api/team/[id]/route';
@@ -114,6 +119,150 @@ function memberSession() {
 describe('Team API', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+    });
+
+    it('uses a saved invite template for new and resent invitations, then falls back after removal', async () => {
+        const actual = await vi.importActual<typeof import('@copilotkit/outpost/shared/server')>(
+            '@copilotkit/outpost/shared/server',
+        );
+        const delivered = vi.fn().mockResolvedValue({ id: 'mail-1' });
+        vi.mocked(sendEmail).mockImplementation((options) =>
+            actual.sendEmail({ ...options, transport: { send: delivered } }),
+        );
+        mockGetServerSession.mockResolvedValue(adminSession());
+        mockOrganizationFindFirst.mockResolvedValue({
+            name: 'Example Org',
+            email: 'org@example.test',
+        });
+        mockTeamMemberCreate.mockResolvedValue({
+            id: 'm1',
+            email: 'person@example.test',
+            role: 'MEMBER',
+            status: 'INVITED',
+        });
+        mockInviteTokenDeleteMany.mockResolvedValue({ count: 1 });
+        mockInviteTokenCreate.mockResolvedValue({ token: 'token' });
+
+        try {
+            for (const saved of [true, false]) {
+                // Clear per pass: toHaveBeenCalledWith is satisfied by any
+                // earlier call, so without this the second pass would pass on
+                // the first pass's lookups alone.
+                mockTemplateOverrideFindUnique.mockClear();
+                mockTemplateOverrideFindUnique.mockResolvedValue(
+                    saved
+                        ? {
+                              subject: 'Custom {{org.name}}',
+                              body: 'Hello {{member.name}} — accept at {{invite.url}}',
+                          }
+                        : null,
+                );
+                const deliveriesBefore = delivered.mock.calls.length;
+                mockTeamMemberFindUnique
+                    .mockResolvedValueOnce(null)
+                    .mockResolvedValueOnce({ name: 'Admin' });
+                expect(
+                    (
+                        await invitePost(
+                            jsonRequest('http://localhost:3000/api/team/invite', {
+                                email: 'person@example.test',
+                            }),
+                        )
+                    ).status,
+                ).toBe(200);
+                mockTeamMemberFindUnique.mockResolvedValueOnce({
+                    id: 'm1',
+                    name: 'person',
+                    email: 'person@example.test',
+                    role: 'MEMBER',
+                    status: 'INVITED',
+                });
+                expect(
+                    (
+                        await resendInvite(
+                            jsonRequest('http://localhost:3000/api/team/invite/resend', {
+                                memberId: 'm1',
+                            }),
+                        )
+                    ).status,
+                ).toBe(200);
+                expect(delivered.mock.calls.length).toBe(deliveriesBefore + 2);
+                expect(mockTemplateOverrideFindUnique).toHaveBeenCalledWith({
+                    where: { slug: 'invite' },
+                });
+                const messages = delivered.mock.calls.slice(-2).map(([message]) => message);
+                for (const message of messages) {
+                    if (saved) {
+                        expect(message.subject).toBe('Custom Example Org');
+                        expect(message.text).toContain('Hello person');
+                        // The saved override carries the accept link, so the
+                        // delivered email must contain the real invite URL.
+                        expect(message.text).toContain('/invite/accept?token=');
+                    } else {
+                        expect(message.subject).toBe("You've been invited to join Example Org");
+                        expect(message.text).toContain("You've been invited to join");
+                        expect(message.text).toContain('/invite/accept?token=');
+                    }
+                }
+            }
+        } finally {
+            vi.mocked(sendEmail)
+                .mockReset()
+                .mockResolvedValue({ success: true, method: 'console' });
+        }
+    });
+
+    it('falls back to the on-disk invite template when the saved override lacks the accept link', async () => {
+        const actual = await vi.importActual<typeof import('@copilotkit/outpost/shared/server')>(
+            '@copilotkit/outpost/shared/server',
+        );
+        const delivered = vi.fn().mockResolvedValue({ id: 'mail-1' });
+        vi.mocked(sendEmail).mockImplementation((options) =>
+            actual.sendEmail({ ...options, transport: { send: delivered } }),
+        );
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        mockGetServerSession.mockResolvedValue(adminSession());
+        mockOrganizationFindFirst.mockResolvedValue({
+            name: 'Example Org',
+            email: 'org@example.test',
+        });
+        mockTeamMemberCreate.mockResolvedValue({
+            id: 'm1',
+            email: 'person@example.test',
+            role: 'MEMBER',
+            status: 'INVITED',
+        });
+        mockTeamMemberFindUnique
+            .mockResolvedValueOnce(null) // no existing member with this email
+            .mockResolvedValueOnce({ name: 'Admin' }); // inviter lookup
+        // A row saved before the PUT check existed never went through it, so
+        // it can lack the accept link the send path requires.
+        mockTemplateOverrideFindUnique.mockResolvedValue({
+            subject: 'Custom {{org.name}}',
+            body: 'Hello {{member.name}}',
+        });
+
+        try {
+            const res = await invitePost(
+                jsonRequest('http://localhost:3000/api/team/invite', {
+                    email: 'person@example.test',
+                }),
+            );
+
+            expect(res.status).toBe(200);
+            expect(delivered).toHaveBeenCalledTimes(1);
+            const message = delivered.mock.calls[0][0];
+            // The link-less override is skipped, so the on-disk template —
+            // which carries the accept link — is what actually goes out.
+            expect(message.subject).toBe("You've been invited to join Example Org");
+            expect(message.text).toContain('/invite/accept?token=');
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('{{invite.url}}'));
+        } finally {
+            vi.mocked(sendEmail)
+                .mockReset()
+                .mockResolvedValue({ success: true, method: 'console' });
+            warn.mockRestore();
+        }
     });
 
     // ── Invite creates member + token ──────────────────────────────────────

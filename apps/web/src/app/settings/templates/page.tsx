@@ -123,19 +123,11 @@ export default function TemplatesPage() {
             });
             if (!res.ok) throw new Error(await describeFailure(res, 'Save failed'));
             await fetchTemplates();
-            // Says what actually happened. The override is written and every read
-            // surface honours it — this list, GET, the preview — but outgoing email
-            // does not: `sendEmail` consults an override only when handed a
-            // `dbLookup` (shared/src/email/sender.ts:166), and neither
-            // api/team/invite/route.ts:72 nor invite/resend/route.ts:52 passes one.
-            // So an invitee receives the on-disk copy.
-            //
-            // "Template saved successfully" was true about the row and false about
-            // the thing the author cared about, which is the same silent-success
-            // shape as the rest of this screen's history. Wiring the lookup is
-            // tracked separately, and per outpost#253 would not make an edited
-            // template reach an invitee today either.
-            setSuccess('Saved. Not yet used for outgoing email — see outpost#226.');
+            setSuccess(
+                selected.slug === 'invite'
+                    ? 'Saved. New invitation emails will use this template.'
+                    : 'Saved for preview. This template is not yet used for outgoing email.',
+            );
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Save failed');
         } finally {
@@ -174,7 +166,7 @@ export default function TemplatesPage() {
         <div>
             <PageHeader
                 title="Email Templates"
-                description="Edit and preview outbound email templates. Saved edits are not yet used for outgoing email — see outpost#226."
+                description="Edit and preview email templates. Saved invitation templates are used for outgoing invitations; other templates are preview only."
                 icon={Mail}
                 breadcrumbs={[{ label: 'Settings', href: '/settings' }, { label: 'Templates' }]}
             />
@@ -218,7 +210,11 @@ export default function TemplatesPage() {
                                                     : 'bg-muted text-muted-foreground'
                                             }`}
                                         >
-                                            {t.isOverride ? 'Custom (preview only)' : 'Default'}
+                                            {t.isOverride
+                                                ? t.slug === 'invite'
+                                                    ? 'Custom'
+                                                    : 'Custom (preview only)'
+                                                : 'Default'}
                                         </span>
                                     </div>
                                     <p className="mt-1 text-xs text-muted-foreground truncate">
