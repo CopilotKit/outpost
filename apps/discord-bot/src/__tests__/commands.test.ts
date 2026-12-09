@@ -21,20 +21,42 @@ const TICKET = {
     sourceId: 'thread-123',
 };
 
-function makeInteraction(options: {
-    commandName?: string;
-    optionValues?: Record<string, unknown>;
-    channelType?: ChannelType;
-    channelId?: string;
-} = {}) {
+function makeInteraction(
+    options: {
+        commandName?: string;
+        optionValues?: Record<string, unknown>;
+        channelType?: ChannelType;
+        channelId?: string;
+        guildId?: string;
+        /** What `client.channels.fetch` resolves for the ticket's thread. */
+        threadGuildId?: string | null;
+        /** What `client.channels.fetch` rejects with, when set. */
+        fetchError?: Error;
+    } = {},
+) {
     const {
         optionValues = {},
         channelType = ChannelType.PublicThread,
         channelId = 'thread-123',
+        guildId = 'guild-1',
+        threadGuildId = guildId,
+        fetchError,
     } = options;
 
     return {
         user: { tag: 'Admin#0001', id: 'admin-1' },
+        guildId,
+        client: {
+            channels: {
+                fetch: fetchError
+                    ? vi.fn().mockRejectedValue(fetchError)
+                    : vi
+                          .fn()
+                          .mockResolvedValue(
+                              threadGuildId === null ? null : { guildId: threadGuildId },
+                          ),
+            },
+        },
         channel: {
             type: channelType,
             id: channelId,
@@ -51,10 +73,30 @@ function makeInteraction(options: {
 
 describe('handleAssign', () => {
     beforeEach(() => {
-        vi.mocked(prisma.ticket.findFirst).mockResolvedValue(TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T> ? T : never);
-        vi.mocked(prisma.ticket.update).mockResolvedValue(TICKET as ReturnType<typeof prisma.ticket.update> extends Promise<infer T> ? T : never);
-        vi.mocked(prisma.note.create).mockResolvedValue({ id: 'note-1' } as ReturnType<typeof prisma.note.create> extends Promise<infer T> ? T : never);
-        vi.mocked(prisma.user.findFirst).mockResolvedValue(null);
+        vi.mocked(prisma.ticket.findFirst).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T>
+                ? T
+                : never,
+        );
+        vi.mocked(prisma.ticket.update).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.update> extends Promise<infer T> ? T : never,
+        );
+        vi.mocked(prisma.note.create).mockResolvedValue({ id: 'note-1' } as ReturnType<
+            typeof prisma.note.create
+        > extends Promise<infer T>
+            ? T
+            : never);
+        // The invoker maps to a team member; the assignee lookup finds nobody.
+        vi.mocked(prisma.user.findFirst).mockImplementation(((args: {
+            where?: { externalId?: string };
+        }) =>
+            Promise.resolve(
+                args?.where?.externalId === 'admin-1' ? { email: 'admin@example.com' } : null,
+            )) as never);
+        vi.mocked(prisma.teamMember.findUnique).mockResolvedValue({
+            id: 'tm-1',
+            status: 'ACTIVE',
+        } as ReturnType<typeof prisma.teamMember.findUnique> extends Promise<infer T> ? T : never);
     });
 
     it('assigns a ticket to a user via thread context', async () => {
@@ -81,7 +123,11 @@ describe('handleAssign', () => {
     });
 
     it('assigns by explicit ticket ID', async () => {
-        vi.mocked(prisma.ticket.findUnique).mockResolvedValue(TICKET as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T> ? T : never);
+        vi.mocked(prisma.ticket.findUnique).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T>
+                ? T
+                : never,
+        );
 
         const interaction = makeInteraction({
             optionValues: {
@@ -96,6 +142,175 @@ describe('handleAssign', () => {
             where: { displayId: 'TKT-AB12' },
         });
         expect(prisma.ticket.update).toHaveBeenCalled();
+    });
+
+    it('rejects invokers who are not team members', async () => {
+        vi.mocked(prisma.user.findFirst).mockResolvedValue(null);
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+        });
+
+        await handleAssign(interaction);
+
+        expect(interaction.reply).toHaveBeenCalledWith(
+            expect.objectContaining({
+                content: expect.stringContaining('Only team members'),
+                ephemeral: true,
+            }),
+        );
+        expect(prisma.ticket.findUnique).not.toHaveBeenCalled();
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects an explicit ticket ID from another source', async () => {
+        vi.mocked(prisma.ticket.findUnique).mockResolvedValue({
+            ...TICKET,
+            source: 'GITHUB_ISSUE',
+            sourceId: '42',
+        } as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T> ? T : never);
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+        });
+
+        await handleAssign(interaction);
+
+        expect(interaction.reply).toHaveBeenCalledWith(
+            expect.objectContaining({
+                content: expect.stringContaining('No ticket found'),
+                ephemeral: true,
+            }),
+        );
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects an explicit ticket ID whose thread is in another guild', async () => {
+        vi.mocked(prisma.ticket.findUnique).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T>
+                ? T
+                : never,
+        );
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+            threadGuildId: 'other-guild',
+        });
+
+        await handleAssign(interaction);
+
+        expect(interaction.reply).toHaveBeenCalledWith(
+            expect.objectContaining({
+                content: expect.stringContaining('No ticket found'),
+                ephemeral: true,
+            }),
+        );
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects an explicit ticket ID whose thread is gone', async () => {
+        vi.mocked(prisma.ticket.findUnique).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T>
+                ? T
+                : never,
+        );
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+            // DiscordAPIError 10003: Unknown Channel.
+            fetchError: Object.assign(new Error('Unknown Channel'), { code: 10003 }),
+        });
+
+        await handleAssign(interaction);
+
+        expect(interaction.reply).toHaveBeenCalledWith(
+            expect.objectContaining({
+                content: expect.stringContaining('No ticket found'),
+                ephemeral: true,
+            }),
+        );
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects an explicit ticket ID when the thread fetch resolves null', async () => {
+        vi.mocked(prisma.ticket.findUnique).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T>
+                ? T
+                : never,
+        );
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+            threadGuildId: null,
+        });
+
+        await handleAssign(interaction);
+
+        expect(interaction.reply).toHaveBeenCalledWith(
+            expect.objectContaining({
+                content: expect.stringContaining('No ticket found'),
+                ephemeral: true,
+            }),
+        );
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('surfaces transient Discord API failures instead of claiming no ticket', async () => {
+        vi.mocked(prisma.ticket.findUnique).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findUnique> extends Promise<infer T>
+                ? T
+                : never,
+        );
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+            fetchError: new Error('rate limited'),
+        });
+
+        await expect(handleAssign(interaction)).rejects.toThrow('rate limited');
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects invokers whose team membership is disabled', async () => {
+        vi.mocked(prisma.teamMember.findUnique).mockResolvedValue({
+            id: 'tm-1',
+            status: 'DISABLED',
+        } as ReturnType<typeof prisma.teamMember.findUnique> extends Promise<infer T> ? T : never);
+
+        const interaction = makeInteraction({
+            optionValues: {
+                user: { tag: 'Engineer#1234', id: 'eng-1' },
+                ticket: 'TKT-AB12',
+            },
+        });
+
+        await handleAssign(interaction);
+
+        expect(interaction.reply).toHaveBeenCalledWith(
+            expect.objectContaining({
+                content: expect.stringContaining('Only team members'),
+                ephemeral: true,
+            }),
+        );
+        expect(prisma.ticket.update).not.toHaveBeenCalled();
     });
 
     it('errors when used outside a thread without a ticket ID', async () => {
@@ -119,9 +334,19 @@ describe('handleAssign', () => {
 
 describe('handleClose', () => {
     beforeEach(() => {
-        vi.mocked(prisma.ticket.findFirst).mockResolvedValue(TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T> ? T : never);
-        vi.mocked(prisma.ticket.update).mockResolvedValue(TICKET as ReturnType<typeof prisma.ticket.update> extends Promise<infer T> ? T : never);
-        vi.mocked(prisma.note.create).mockResolvedValue({ id: 'note-1' } as ReturnType<typeof prisma.note.create> extends Promise<infer T> ? T : never);
+        vi.mocked(prisma.ticket.findFirst).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T>
+                ? T
+                : never,
+        );
+        vi.mocked(prisma.ticket.update).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.update> extends Promise<infer T> ? T : never,
+        );
+        vi.mocked(prisma.note.create).mockResolvedValue({ id: 'note-1' } as ReturnType<
+            typeof prisma.note.create
+        > extends Promise<infer T>
+            ? T
+            : never);
     });
 
     it('closes the ticket with a reason', async () => {
@@ -177,9 +402,19 @@ describe('handleClose', () => {
 
 describe('handleEscalate', () => {
     beforeEach(() => {
-        vi.mocked(prisma.ticket.findFirst).mockResolvedValue(TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T> ? T : never);
-        vi.mocked(prisma.ticket.update).mockResolvedValue(TICKET as ReturnType<typeof prisma.ticket.update> extends Promise<infer T> ? T : never);
-        vi.mocked(prisma.note.create).mockResolvedValue({ id: 'note-1' } as ReturnType<typeof prisma.note.create> extends Promise<infer T> ? T : never);
+        vi.mocked(prisma.ticket.findFirst).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T>
+                ? T
+                : never,
+        );
+        vi.mocked(prisma.ticket.update).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.update> extends Promise<infer T> ? T : never,
+        );
+        vi.mocked(prisma.note.create).mockResolvedValue({ id: 'note-1' } as ReturnType<
+            typeof prisma.note.create
+        > extends Promise<infer T>
+            ? T
+            : never);
     });
 
     it('escalates the ticket to HIGH priority', async () => {
@@ -241,9 +476,19 @@ describe('handleEscalate', () => {
 
 describe('handlePriority', () => {
     beforeEach(() => {
-        vi.mocked(prisma.ticket.findFirst).mockResolvedValue(TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T> ? T : never);
-        vi.mocked(prisma.ticket.update).mockResolvedValue(TICKET as ReturnType<typeof prisma.ticket.update> extends Promise<infer T> ? T : never);
-        vi.mocked(prisma.note.create).mockResolvedValue({ id: 'note-1' } as ReturnType<typeof prisma.note.create> extends Promise<infer T> ? T : never);
+        vi.mocked(prisma.ticket.findFirst).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T>
+                ? T
+                : never,
+        );
+        vi.mocked(prisma.ticket.update).mockResolvedValue(
+            TICKET as ReturnType<typeof prisma.ticket.update> extends Promise<infer T> ? T : never,
+        );
+        vi.mocked(prisma.note.create).mockResolvedValue({ id: 'note-1' } as ReturnType<
+            typeof prisma.note.create
+        > extends Promise<infer T>
+            ? T
+            : never);
     });
 
     it('updates ticket priority to the specified level', async () => {
