@@ -13,7 +13,7 @@ export {
     supportReplyDetails,
 } from './support-reply.js';
 export type { SupportReply } from './support-reply.js';
-export type { SearchTool } from './pathfinder.js';
+export type { SearchTool, PathfinderSearchOutcome } from './pathfinder.js';
 export { PathfinderClient } from './pathfinder.js';
 export { ResponseGenerator, GROUNDING_RULES, SYSTEM_PROMPT_PREFIX } from './generator.js';
 export { ConfidenceScorer } from './confidence.js';

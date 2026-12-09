@@ -305,6 +305,58 @@ describe('PathfinderClient', () => {
 
             await expect(client.searchCode({ query: 'x' })).resolves.toEqual([]);
         });
+
+        it('keeps parseable code hits when a repository header is missing', async () => {
+            mockConnect();
+            mockFetch.mockResolvedValueOnce(
+                mkResp({
+                    body: jsonRpc({
+                        content: [
+                            {
+                                type: 'text',
+                                text: 'SNIPPET 1\nPATH: packages/foo.ts\nCONTENT:\n1 | export const x = 1;',
+                            },
+                        ],
+                    }),
+                }),
+            );
+
+            await expect(client.searchCodeWithStatus({ query: 'x' })).resolves.toMatchObject({
+                results: [{ title: 'packages/foo.ts', sourceUrl: undefined }],
+                degraded: false,
+            });
+        });
+
+        it('distinguishes a failed code search from a successful empty search', async () => {
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            mockConnect();
+            mockFetch.mockResolvedValueOnce(
+                mkResp({
+                    body: JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: 1,
+                        error: { message: 'index unavailable' },
+                    }),
+                }),
+            );
+
+            await expect(client.searchCodeWithStatus({ query: 'x' })).resolves.toEqual({
+                results: [],
+                degraded: true,
+            });
+
+            client.disconnect();
+            client = new PathfinderClient(BASE);
+            mockFetch.mockReset();
+            mockConnect();
+            mockFetch.mockResolvedValueOnce(mkResp({ body: jsonRpc({ content: [] }) }));
+
+            await expect(client.searchCodeWithStatus({ query: 'x' })).resolves.toEqual({
+                results: [],
+                degraded: false,
+            });
+            errorSpy.mockRestore();
+        });
     });
 
     // The mirror image of the code-block fix, and the reason headers are now read
@@ -446,6 +498,43 @@ describe('PathfinderClient', () => {
     });
 
     describe('searchDocs', () => {
+        it('reports a semantic-search failure as degraded when the fallback returns docs', async () => {
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            const fallbackResults = [{ title: 'Actions', content: 'Guide to actions', score: 0.7 }];
+            mockConnect();
+            mockFetch.mockResolvedValueOnce(
+                mkResp({
+                    body: JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: 1,
+                        error: { message: 'index unavailable' },
+                    }),
+                }),
+            );
+            vi.spyOn(client, 'fallbackSearch').mockResolvedValue(fallbackResults);
+
+            await expect(client.searchDocsWithStatus({ query: 'actions' })).resolves.toEqual({
+                results: fallbackResults,
+                degraded: true,
+            });
+
+            errorSpy.mockRestore();
+        });
+
+        it('reports a successful empty semantic search as healthy', async () => {
+            mockConnect();
+            mockFetch.mockResolvedValueOnce(
+                mkResp({ body: jsonRpc({ content: [{ type: 'text', text: '' }] }) }),
+            );
+            const fallbackSpy = vi.spyOn(client, 'fallbackSearch');
+
+            await expect(client.searchDocsWithStatus({ query: 'no matches' })).resolves.toEqual({
+                results: [],
+                degraded: false,
+            });
+            expect(fallbackSpy).not.toHaveBeenCalled();
+        });
+
         it('parses the SNIPPET/TITLE/SOURCE/CONTENT text format', async () => {
             mockConnect();
             mockFetch.mockResolvedValueOnce(

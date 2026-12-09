@@ -98,11 +98,13 @@ function createPipeline() {
     return new AIPipeline({
         pathfinder: {
             searchDocs: vi.fn().mockResolvedValue(SOURCES),
+            searchDocsWithStatus: vi.fn().mockResolvedValue({ results: SOURCES, degraded: false }),
             // Retrieval now queries code alongside docs, so this stub has to
             // answer both. Returning [] rather than SOURCES keeps this file's
             // subject — that the groundedness penalty is deducted exactly once —
             // measured against the same source set it was written for.
             searchCode: vi.fn().mockResolvedValue([]),
+            searchCodeWithStatus: vi.fn().mockResolvedValue({ results: [], degraded: false }),
             searchAgUiDocs: vi.fn().mockResolvedValue([]),
             searchAgUiCode: vi.fn().mockResolvedValue([]),
             searchAll: vi.fn().mockResolvedValue(SOURCES),
