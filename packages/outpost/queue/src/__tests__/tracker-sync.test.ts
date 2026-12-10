@@ -25,14 +25,12 @@ vi.mock('@copilotkit/outpost/db', () => ({
 const mockGetPlugin = vi.fn();
 const mockIsInternalTracker = vi.fn().mockReturnValue(false);
 const mockComputeHash = vi.fn().mockReturnValue('abc123hash');
-const mockIsEchoEvent = vi.fn().mockResolvedValue(false);
 const mockRecordSyncEvent = vi.fn().mockResolvedValue(undefined);
 
 const mockEngine = {
     getPlugin: mockGetPlugin,
     isInternalTracker: mockIsInternalTracker,
     computeHash: mockComputeHash,
-    isEchoEvent: mockIsEchoEvent,
     recordSyncEvent: mockRecordSyncEvent,
 };
 
@@ -119,14 +117,18 @@ describe('handleTrackerSync', () => {
         expect(result.error).toContain('No external link found');
     });
 
-    it('skips push when echo is detected', async () => {
+    it('pushes what the job says, without consulting an echo guard', async () => {
+        // The echo guard lives at the fan-out, in SyncEngine.onTicketChange:
+        // a change that comes back from a tracker is recognised there,
+        // before it becomes a job. A job is a promise to push, and the
+        // operator-facing force sync enqueues jobs directly and expects
+        // every one of them to push.
         const mockPlugin = {
             name: 'github',
-            pushStatusChange: vi.fn(),
+            pushStatusChange: vi.fn().mockResolvedValue(undefined),
         };
         mockGetPlugin.mockReturnValue(mockPlugin);
         mockPrismaTicketExternalLink.findUnique.mockResolvedValue(sampleLink);
-        mockIsEchoEvent.mockResolvedValue(true);
 
         const result = await handler(
             {
@@ -139,8 +141,16 @@ describe('handleTrackerSync', () => {
         );
 
         expect(result.success).toBe(true);
-        expect(result.data).toEqual({ skipped: true, reason: 'echo detected' });
-        expect(mockPlugin.pushStatusChange).not.toHaveBeenCalled();
+        expect(mockPlugin.pushStatusChange).toHaveBeenCalledTimes(1);
+        expect(mockRecordSyncEvent).toHaveBeenCalledWith(
+            'outpost',
+            'github',
+            'ticket',
+            'tkt-1',
+            'status_change',
+            'abc123hash',
+            'success',
+        );
     });
 
     it('pushes status_change and records success', async () => {
@@ -150,7 +160,6 @@ describe('handleTrackerSync', () => {
         };
         mockGetPlugin.mockReturnValue(mockPlugin);
         mockPrismaTicketExternalLink.findUnique.mockResolvedValue(sampleLink);
-        mockIsEchoEvent.mockResolvedValue(false);
 
         const result = await handler(
             {
@@ -168,8 +177,13 @@ describe('handleTrackerSync', () => {
             'RESOLVED',
         );
         expect(mockRecordSyncEvent).toHaveBeenCalledWith(
-            'outpost', 'github', 'ticket', 'tkt-1',
-            'status_change', 'abc123hash', 'success',
+            'outpost',
+            'github',
+            'ticket',
+            'tkt-1',
+            'status_change',
+            'abc123hash',
+            'success',
         );
     });
 
@@ -180,7 +194,6 @@ describe('handleTrackerSync', () => {
         };
         mockGetPlugin.mockReturnValue(mockPlugin);
         mockPrismaTicketExternalLink.findUnique.mockResolvedValue(sampleLink);
-        mockIsEchoEvent.mockResolvedValue(false);
 
         const result = await handler(
             {
@@ -206,7 +219,6 @@ describe('handleTrackerSync', () => {
         };
         mockGetPlugin.mockReturnValue(mockPlugin);
         mockPrismaTicketExternalLink.findUnique.mockResolvedValue(sampleLink);
-        mockIsEchoEvent.mockResolvedValue(false);
 
         const result = await handler(
             {
@@ -232,7 +244,6 @@ describe('handleTrackerSync', () => {
         };
         mockGetPlugin.mockReturnValue(mockPlugin);
         mockPrismaTicketExternalLink.findUnique.mockResolvedValue(sampleLink);
-        mockIsEchoEvent.mockResolvedValue(false);
 
         const result = await handler(
             {
@@ -247,8 +258,14 @@ describe('handleTrackerSync', () => {
         expect(result.success).toBe(false);
         expect(result.error).toBe('API 500');
         expect(mockRecordSyncEvent).toHaveBeenCalledWith(
-            'outpost', 'github', 'ticket', 'tkt-1',
-            'status_change', 'abc123hash', 'failure', 'API 500',
+            'outpost',
+            'github',
+            'ticket',
+            'tkt-1',
+            'status_change',
+            'abc123hash',
+            'failure',
+            'API 500',
         );
     });
 
@@ -264,8 +281,6 @@ describe('handleTrackerSync', () => {
             plugin: 'linear',
             externalId: 'lin-99',
         });
-        mockIsEchoEvent.mockResolvedValue(false);
-
         const member = { id: 'tm-1', name: 'Alice', email: 'alice@example.com' };
 
         const result = await handler(
@@ -289,7 +304,6 @@ describe('handleTrackerSync', () => {
         const mockPlugin = { name: 'github' };
         mockGetPlugin.mockReturnValue(mockPlugin);
         mockPrismaTicketExternalLink.findUnique.mockResolvedValue(sampleLink);
-        mockIsEchoEvent.mockResolvedValue(false);
 
         const result = await handler(
             {
@@ -312,7 +326,6 @@ describe('handleTrackerSync', () => {
         };
         mockGetPlugin.mockReturnValue(mockPlugin);
         mockPrismaTicketExternalLink.findUnique.mockResolvedValue(sampleLink);
-        mockIsEchoEvent.mockResolvedValue(false);
 
         const ctx = makeContext();
         await handler(
