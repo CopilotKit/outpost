@@ -32,6 +32,7 @@ import {
     handleGithubReactionPoll,
     COMMENT_DELETED_FEEDBACK,
     GITHUB_REACTION_POLL_CONCURRENCY,
+    GITHUB_REACTION_POLL_MAX_AGE_DAYS,
 } from '../github-reaction-poll.js';
 import { JobType } from '../../types.js';
 
@@ -207,6 +208,7 @@ describe('handleGithubReactionPoll', () => {
                 isAiGenerated: true,
                 feedback: null,
                 externalCommentId: { not: null },
+                createdAt: { gte: expect.any(Date) },
                 ticket: {
                     source: { in: ['GITHUB_ISSUE'] },
                 },
@@ -221,6 +223,31 @@ describe('handleGithubReactionPoll', () => {
                 },
             },
         });
+    });
+
+    it('bounds the query to messages created within the reaction-poll age window', async () => {
+        const now = new Date('2026-12-05T12:00:00.000Z');
+        const expectedCutoff = new Date(
+            now.getTime() - GITHUB_REACTION_POLL_MAX_AGE_DAYS * 24 * 60 * 60 * 1000,
+        );
+        mockMessageFindMany.mockResolvedValue([]);
+
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(now);
+        try {
+            await handleGithubReactionPoll({}, context);
+        } finally {
+            vi.useRealTimers();
+        }
+
+        expect(GITHUB_REACTION_POLL_MAX_AGE_DAYS).toBe(30);
+        expect(mockMessageFindMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({
+                    createdAt: { gte: expectedCutoff },
+                }),
+            }),
+        );
     });
     describe('GitHub lookup concurrency', () => {
         // Production had 256 pending messages. Read one at a time at ~240ms each,
