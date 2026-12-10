@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@copilotkit/outpost/db';
+import { seed } from '@copilotkit/outpost/db/seed';
 import { requireAdmin } from '@/lib/require-admin';
 
 export async function POST(request: Request) {
@@ -59,19 +60,24 @@ export async function POST(request: Request) {
         });
     });
 
-    // Handle optional re-seed
+    // Handle optional re-seed. The seed runs after the reset transaction has
+    // committed: it writes its own rows, and a failure there must not roll
+    // back a reset the admin already asked for.
     let reseeded = false;
+    let reseedNote: string | undefined;
     if (reseed) {
-        // The seed script uses a top-level async IIFE with its own PrismaClient,
-        // so it cannot be cleanly imported. Manual re-seed is required.
-        reseeded = false;
+        try {
+            await seed(prisma);
+            reseeded = true;
+        } catch (error) {
+            console.error('[POST /api/admin/reset] Re-seed failed:', error);
+            reseedNote = 'The database was reset, but re-seeding failed. Run: npx prisma db seed';
+        }
     }
 
     return NextResponse.json({
         success: true,
         reseeded,
-        ...(!reseeded && reseed
-            ? { note: 'Manual re-seed required. Run: npx prisma db seed' }
-            : {}),
+        ...(reseedNote ? { note: reseedNote } : {}),
     });
 }
