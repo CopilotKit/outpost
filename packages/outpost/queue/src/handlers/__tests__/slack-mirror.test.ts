@@ -5,11 +5,36 @@ const mockMessageFindUnique = vi.fn();
 const mockLinkFindUnique = vi.fn();
 const mockLinkCreate = vi.fn();
 const mockLinkUpdate = vi.fn();
+const mockDeliveryCreate = vi.fn();
+const mockDeliveryFindUnique = vi.fn();
+const mockDeliveryUpdateMany = vi.fn();
+const mockQueryRaw = vi.fn();
+const { mockSlackPostMessage, mockWebClientConstructor } = vi.hoisted(() => ({
+    mockSlackPostMessage: vi.fn(),
+    mockWebClientConstructor: vi.fn(),
+}));
+const deliveryRows = new Map<string, Record<string, unknown>>();
+
+vi.mock('@slack/web-api', () => ({
+    WebClient: class {
+        chat = { postMessage: mockSlackPostMessage };
+
+        constructor(...args: unknown[]) {
+            mockWebClientConstructor(...args);
+        }
+    },
+}));
 
 vi.mock('@copilotkit/outpost/db', () => ({
     prisma: {
+        $queryRaw: (...a: unknown[]) => mockQueryRaw(...a),
         ticket: { findUnique: (...a: unknown[]) => mockTicketFindUnique(...a) },
         message: { findUnique: (...a: unknown[]) => mockMessageFindUnique(...a) },
+        slackMirrorDelivery: {
+            create: (...a: unknown[]) => mockDeliveryCreate(...a),
+            findUnique: (...a: unknown[]) => mockDeliveryFindUnique(...a),
+            updateMany: (...a: unknown[]) => mockDeliveryUpdateMany(...a),
+        },
         ticketExternalLink: {
             findUnique: (...a: unknown[]) => mockLinkFindUnique(...a),
             create: (...a: unknown[]) => mockLinkCreate(...a),
@@ -77,10 +102,52 @@ describe('isSlackMirrorEnabled', () => {
 describe('handleSlackMirror', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mockQueryRaw.mockResolvedValue([{ now: new Date() }]);
         mockTicketFindUnique.mockResolvedValue(TICKET);
         mockLinkFindUnique.mockResolvedValue(null);
         mockLinkCreate.mockResolvedValue({});
         mockLinkUpdate.mockResolvedValue({});
+        deliveryRows.clear();
+        mockDeliveryCreate.mockImplementation(
+            async ({ data }: { data: Record<string, unknown> }) => {
+                const messageId = String(data.messageId);
+                if (deliveryRows.has(messageId)) {
+                    throw Object.assign(new Error('Unique constraint'), { code: 'P2002' });
+                }
+                const row = { ...data, deliveredAt: null };
+                deliveryRows.set(messageId, row);
+                return row;
+            },
+        );
+        mockDeliveryFindUnique.mockImplementation(
+            async ({ where }: { where: { messageId: string } }) =>
+                deliveryRows.get(where.messageId) ?? null,
+        );
+        mockDeliveryUpdateMany.mockImplementation(
+            async ({
+                where,
+                data,
+            }: {
+                where: Record<string, unknown>;
+                data: Record<string, unknown>;
+            }) => {
+                const row = deliveryRows.get(String(where.messageId));
+                if (!row || row.deliveredAt !== null) return { count: 0 };
+                if (typeof where.claimToken === 'string' && row.claimToken !== where.claimToken) {
+                    return { count: 0 };
+                }
+                if (Array.isArray(where.OR)) {
+                    const expired =
+                        row.claimUntil == null ||
+                        (row.claimUntil instanceof Date &&
+                            row.claimUntil <=
+                                (where.OR[1] as { claimUntil: { lte: Date } }).claimUntil.lte);
+                    if (!expired) return { count: 0 };
+                }
+                Object.assign(row, data);
+                return { count: 1 };
+            },
+        );
     });
 
     it('posts nothing and touches no DB when the mirror is off', async () => {
@@ -370,7 +437,7 @@ describe('handleSlackMirror', () => {
         });
     });
 
-    it('a duplicate reply job opens no thread and writes no link', async () => {
+    it('a duplicate reply job does not post the same message twice', async () => {
         mockLinkFindUnique.mockResolvedValue({ externalId: 'C0MIRROR:111.222' });
         mockMessageFindUnique.mockResolvedValue({
             id: 'msg-9',
@@ -380,22 +447,154 @@ describe('handleSlackMirror', () => {
         });
         const { poster, postMessage } = makePoster();
 
-        for (let i = 0; i < 2; i++) {
-            const result = await handleSlackMirror(
-                { ticketId: 'tkt-1', kind: 'reply', messageId: 'msg-9' },
-                context,
-                { config: liveConfig, poster },
-            );
-            expect(result.success).toBe(true);
-        }
+        const first = await handleSlackMirror(
+            { ticketId: 'tkt-1', kind: 'reply', messageId: 'msg-9' },
+            context,
+            { config: liveConfig, poster },
+        );
+        const duplicate = await handleSlackMirror(
+            { ticketId: 'tkt-1', kind: 'reply', messageId: 'msg-9' },
+            context,
+            { config: liveConfig, poster },
+        );
 
-        // Two reply posts, but never a root post and never a link write.
-        expect(postMessage).toHaveBeenCalledTimes(2);
-        for (const [args] of postMessage.mock.calls) {
-            expect(args.thread_ts).toBe('111.222');
-        }
+        expect(first.success).toBe(true);
+        expect(duplicate).toEqual({ success: true, data: { skipped: 'reply-already-mirrored' } });
+        expect(postMessage).toHaveBeenCalledTimes(1);
+        expect(postMessage.mock.calls[0][0].thread_ts).toBe('111.222');
         expect(mockLinkCreate).not.toHaveBeenCalled();
         expect(mockLinkUpdate).not.toHaveBeenCalled();
+    });
+
+    it('reuses one WebClient for successive jobs with the same token', async () => {
+        mockLinkFindUnique.mockResolvedValue({ externalId: 'C0MIRROR:111.222' });
+        mockMessageFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+            id: where.id,
+            author: 'octocat (12345)',
+            content: 'Still broken',
+            isAiGenerated: false,
+        }));
+        mockSlackPostMessage.mockResolvedValue({ ts: '222.333' });
+        const config = { ...liveConfig, token: 'xoxb-client-cache-test' };
+
+        for (let i = 0; i < 2; i++) {
+            await handleSlackMirror(
+                { ticketId: 'tkt-1', kind: 'reply', messageId: `msg-client-cache-${i}` },
+                context,
+                { config },
+            );
+        }
+
+        expect(mockWebClientConstructor).toHaveBeenCalledTimes(1);
+        expect(mockWebClientConstructor).toHaveBeenCalledWith(
+            'xoxb-client-cache-test',
+            expect.objectContaining({
+                timeout: 30_000,
+                retryConfig: expect.any(Object),
+            }),
+        );
+        expect(mockSlackPostMessage).toHaveBeenCalledTimes(2);
+    });
+
+    it('truncates an over-limit reply without splitting an emoji', async () => {
+        mockLinkFindUnique.mockResolvedValue({ externalId: 'C0MIRROR:111.222' });
+        mockMessageFindUnique.mockResolvedValue({
+            id: 'msg-emoji',
+            author: 'octocat (12345)',
+            content: `${'a'.repeat(2798)}🇺🇸zz`,
+            isAiGenerated: false,
+        });
+        const { poster, postMessage } = makePoster();
+
+        await handleSlackMirror(
+            { ticketId: 'tkt-1', kind: 'reply', messageId: 'msg-emoji' },
+            context,
+            { config: liveConfig, poster },
+        );
+
+        const text = postMessage.mock.calls[0][0].text;
+        expect(text).toContain('🇺🇸');
+        expect(text.endsWith('…')).toBe(true);
+    });
+
+    it('does not post a reply while another unexpired claim owns it', async () => {
+        const messageId = 'msg-busy';
+        deliveryRows.set(messageId, {
+            messageId,
+            claimToken: 'other-worker',
+            claimUntil: new Date(Date.now() + 60_000),
+            deliveredAt: null,
+        });
+        mockLinkFindUnique.mockResolvedValue({ externalId: 'C0MIRROR:111.222' });
+        mockMessageFindUnique.mockResolvedValue({
+            id: messageId,
+            author: 'octocat (12345)',
+            content: 'Still broken',
+            isAiGenerated: false,
+        });
+        const { poster, postMessage } = makePoster();
+
+        const result = await handleSlackMirror(
+            { ticketId: 'tkt-1', kind: 'reply', messageId },
+            context,
+            { config: liveConfig, poster },
+        );
+
+        expect(result).toMatchObject({ success: false, retryable: true });
+        expect(postMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps the reply claim and waits out its lease after a transient post failure', async () => {
+        mockLinkFindUnique.mockResolvedValue({ externalId: 'C0MIRROR:111.222' });
+        mockMessageFindUnique.mockResolvedValue({
+            id: 'msg-transient',
+            author: 'octocat (12345)',
+            content: 'Still broken',
+            isAiGenerated: false,
+        });
+        const postMessage = vi.fn().mockRejectedValue(new Error('socket hangup'));
+
+        const result = await handleSlackMirror(
+            { ticketId: 'tkt-1', kind: 'reply', messageId: 'msg-transient' },
+            context,
+            { config: liveConfig, poster: { postMessage } },
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.retryable).toBe(true);
+        expect(result.retryAfterMs).toBeGreaterThan(0);
+        expect(postMessage).toHaveBeenCalledTimes(1);
+        const row = deliveryRows.get('msg-transient');
+        expect(row?.claimToken).toEqual(expect.any(String));
+        expect(row?.claimUntil).toBeInstanceOf(Date);
+    });
+
+    it('releases the reply claim when Slack permanently rejects the post', async () => {
+        mockLinkFindUnique.mockResolvedValue({ externalId: 'C0MIRROR:111.222' });
+        mockMessageFindUnique.mockResolvedValue({
+            id: 'msg-perm',
+            author: 'octocat (12345)',
+            content: 'Still broken',
+            isAiGenerated: false,
+        });
+        const postMessage = vi.fn().mockRejectedValue(
+            Object.assign(new Error('An API error occurred'), {
+                data: { error: 'not_in_channel' },
+            }),
+        );
+
+        const result = await handleSlackMirror(
+            { ticketId: 'tkt-1', kind: 'reply', messageId: 'msg-perm' },
+            context,
+            { config: liveConfig, poster: { postMessage } },
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.retryable).toBe(false);
+        expect(result.error).toContain('not_in_channel');
+        const row = deliveryRows.get('msg-perm');
+        expect(row?.claimToken).toBeNull();
+        expect(row?.claimUntil).toBeNull();
     });
 
     it('fails the job when the ticket is gone', async () => {
@@ -543,6 +742,7 @@ describe('isMirrorableSource', () => {
 describe('handleSlackMirror — permanent vs retryable', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mockQueryRaw.mockResolvedValue([{ now: new Date() }]);
         mockTicketFindUnique.mockResolvedValue(TICKET);
         mockLinkFindUnique.mockResolvedValue(null);
         mockLinkCreate.mockResolvedValue({});
@@ -610,6 +810,7 @@ describe('handleSlackMirror — permanent vs retryable', () => {
 describe('handleSlackMirror — untrusted text', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mockQueryRaw.mockResolvedValue([{ now: new Date() }]);
         mockTicketFindUnique.mockResolvedValue({
             ...TICKET,
             title: 'Crash <script> & more',

@@ -789,6 +789,7 @@ export class Worker {
                     job.maxAttempts,
                     result.error ?? 'Unknown error',
                     result.retryable === false,
+                    result.retryAfterMs,
                 );
                 return;
             }
@@ -882,6 +883,7 @@ export class Worker {
          * operator requeueing it could not tell the two cases apart.
          */
         permanent = false,
+        retryAfterMs?: number,
     ): Promise<void> {
         if (permanent || attempt >= maxAttempts) {
             // Dead letter: job has exhausted all retries
@@ -913,8 +915,13 @@ export class Worker {
                 );
             }
         } else {
-            // Schedule retry with exponential backoff
-            const backoffMs = calculateBackoff(attempt);
+            // Schedule retry with exponential backoff, respecting a handler's
+            // requested minimum when it must wait for an external lease to expire.
+            const requestedDelay =
+                typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs)
+                    ? Math.max(0, retryAfterMs)
+                    : 0;
+            const backoffMs = Math.max(calculateBackoff(attempt), requestedDelay);
             const runAt = new Date(Date.now() + backoffMs);
 
             const result = await prisma.job.updateMany({
