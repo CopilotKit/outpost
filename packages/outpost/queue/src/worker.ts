@@ -79,6 +79,12 @@ interface ClaimedJob {
     claimToken: string;
 }
 
+interface ActiveJobStart {
+    type: string;
+    startedAt: Date;
+    timeoutMs: number;
+}
+
 /**
  * A worker that polls the Postgres job queue and processes jobs using
  * SELECT ... FOR UPDATE SKIP LOCKED for safe concurrent processing.
@@ -119,10 +125,15 @@ export class Worker {
      */
     private pollStartedAt: Date | null = null;
     /** Start time and own timeout of every in-flight job, keyed by job id. */
-    private activeJobStarts = new Map<
-        string,
-        { type: string; startedAt: Date; timeoutMs: number }
-    >();
+    private activeJobStarts = new Map<string, ActiveJobStart>();
+    /**
+     * Handlers that outlived their timeout and kept running after processJob
+     * released their slot. They are not active jobs, but they still consume real
+     * work and stay visible here until the handler settles. Keyed by claim token,
+     * not job id: a timed-out job may be retried while its previous handler is
+     * still running, and both executions must remain visible.
+     */
+    private orphanedHandlers = new Map<string, ActiveJobStart>();
     /** When a job last reached its `finally`, whatever the outcome. */
     private lastJobSettledAt: Date | null = null;
     /**
@@ -270,10 +281,12 @@ export class Worker {
             running: this.running,
             activeJobCount: this.activeJobs.size,
             activeJobsByType: Object.fromEntries(this.activeJobsByType),
+            maxConcurrency: this.maxConcurrency,
             lastPollTime: this.lastPollTime,
             pollStartedAt: this.pollStartedAt,
             lastPollCompletedAt: this.lastPollCompletedAt,
             overdueJobCount: this.overdueJobCount(),
+            orphanedHandlerCount: this.orphanedHandlers.size,
             lastJobSettledAt: this.lastJobSettledAt,
             pollFailingSince: this.pollFailingSince,
             consecutivePollFailures: this.consecutivePollFailures,
@@ -709,11 +722,12 @@ export class Worker {
 
         this.activeJobs.add(job.id);
         this.activeJobsByType.set(job.type, (this.activeJobsByType.get(job.type) ?? 0) + 1);
-        this.activeJobStarts.set(job.id, {
+        const started: ActiveJobStart = {
             type: job.type,
             startedAt: new Date(),
             timeoutMs: this.jobTimeouts[job.type as JobType] ?? this.defaultTimeoutMs,
-        });
+        };
+        this.activeJobStarts.set(job.id, started);
 
         try {
             const handler = this.handlers.get(job.type);
@@ -758,10 +772,17 @@ export class Worker {
             // must not be laundered into "the job failed".
             let result: JobResult;
             try {
-                result = await this.runWithTimeout(
-                    handler(job.payload as Record<string, never>, context),
-                    timeoutMs,
-                );
+                const handling = handler(job.payload as Record<string, never>, context);
+                result = await this.runWithTimeout(handling, timeoutMs, () => {
+                    this.orphanedHandlers.set(job.claimToken, started);
+                    console.error(
+                        `[Queue Worker] Job ${job.id} (${job.type}) timed out after ` +
+                            `${timeoutMs}ms, but its handler is still running. The slot was ` +
+                            `released; the handler remains counted as orphaned until it settles.`,
+                    );
+                    const settled = () => this.orphanedHandlers.delete(job.claimToken);
+                    void handling.then(settled, settled);
+                });
             } catch (error) {
                 const errorMessage = error instanceof Error ? error.message : String(error);
                 await this.handleFailure(
@@ -852,13 +873,17 @@ export class Worker {
         }
     }
 
-    private async runWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+    private async runWithTimeout<T>(
+        promise: Promise<T>,
+        timeoutMs: number,
+        onTimeout: () => void,
+    ): Promise<T> {
         let timer: ReturnType<typeof setTimeout>;
         const timeout = new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(
-                () => reject(new Error(`Job timed out after ${timeoutMs}ms`)),
-                timeoutMs,
-            );
+            timer = setTimeout(() => {
+                onTimeout();
+                reject(new Error(`Job timed out after ${timeoutMs}ms`));
+            }, timeoutMs);
         });
 
         try {
