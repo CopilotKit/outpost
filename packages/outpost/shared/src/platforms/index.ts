@@ -32,7 +32,7 @@ export { getAdapter, hasAdapter, clearAdapterCache, SUPPORTED_PLATFORMS } from '
 export { buildTicketSourceId } from './source-id.js';
 
 // Inbound handler
-export { InboundHandler } from './inbound.js';
+export { InboundHandler, toPlatformTarget } from './inbound.js';
 export type { InboundHandlerConfig, CreateJobFn, HandleOptions } from './inbound.js';
 export type { PrismaLike as InboundPrismaLike } from './inbound.js';
 
