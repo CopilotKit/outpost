@@ -60,8 +60,7 @@ export async function handleOnboardingDigest(
     since.setUTCHours(0, 0, 0, 0);
 
     const until = new Date(since);
-    until.setDate(until.getDate() + 1);
-    until.setUTCHours(0, 0, 0, 0);
+    until.setUTCDate(until.getUTCDate() + 1);
 
     const newMembers = await prisma.onboardingMember.findMany({
         where: {
@@ -106,9 +105,15 @@ export async function handleOnboardingDigest(
     digestLines.push('');
     digestLines.push('Funnel Summary (all time):');
     digestLines.push(`  Joined: ${metrics.stageCounts.JOINED}`);
-    digestLines.push(`  Contacted: ${metrics.stageCounts.CONTACTED} (${metrics.conversionRates.joinedToContacted}%)`);
-    digestLines.push(`  Responded: ${metrics.stageCounts.RESPONDED} (${metrics.conversionRates.contactedToResponded}%)`);
-    digestLines.push(`  Meeting Booked: ${metrics.stageCounts.MEETING_BOOKED} (${metrics.conversionRates.respondedToMeetingBooked}%)`);
+    digestLines.push(
+        `  Contacted: ${metrics.stageCounts.CONTACTED} (${metrics.conversionRates.joinedToContacted}%)`,
+    );
+    digestLines.push(
+        `  Responded: ${metrics.stageCounts.RESPONDED} (${metrics.conversionRates.contactedToResponded}%)`,
+    );
+    digestLines.push(
+        `  Meeting Booked: ${metrics.stageCounts.MEETING_BOOKED} (${metrics.conversionRates.respondedToMeetingBooked}%)`,
+    );
 
     const digest = digestLines.join('\n');
 
@@ -124,7 +129,9 @@ export async function handleOnboardingDigest(
         await postToDiscord(channelId, digest);
     } else {
         // Development fallback when DISCORD_DIGEST_CHANNEL_ID is not set
-        console.log(`[Onboarding Digest] DISCORD_DIGEST_CHANNEL_ID not set, logging to console:\n${digest}`);
+        console.log(
+            `[Onboarding Digest] DISCORD_DIGEST_CHANNEL_ID not set, logging to console:\n${digest}`,
+        );
     }
 
     await context.reportProgress(100);
