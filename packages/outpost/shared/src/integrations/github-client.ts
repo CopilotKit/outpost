@@ -28,6 +28,7 @@ export interface GithubReactionClient {
             repo: string;
             comment_id: number;
             per_page?: number;
+            page?: number;
         }): Promise<{ data: Array<{ content: string; user: { login: string } | null }> }>;
     };
 }
@@ -49,10 +50,10 @@ export interface CommentReaction {
 }
 
 /**
- * List reactions on a GitHub issue comment. Only works for issue comments
- * (numeric REST comment IDs) — discussion-comment reactions are addressed
- * by GraphQL node_ids, not numeric REST IDs, and require the GraphQL API,
- * which is out of scope for this client.
+ * List every page of reactions on a GitHub issue comment. Only works for issue
+ * comments (numeric REST comment IDs) — discussion-comment reactions are addressed
+ * by GraphQL node_ids, not numeric REST IDs, and require the GraphQL API, which
+ * is out of scope for this client.
  */
 export async function listCommentReactions(
     client: GithubReactionClient,
@@ -60,16 +61,30 @@ export async function listCommentReactions(
     repo: string,
     commentId: number,
 ): Promise<CommentReaction[]> {
-    const response = await client.reactions.listForIssueComment({
-        owner,
-        repo,
-        comment_id: commentId,
-        per_page: 100,
-    });
+    const reactions: CommentReaction[] = [];
+    const perPage = 100;
+    let page = 1;
 
-    return response.data
-        .filter((r) => r.user !== null)
-        .map((r) => ({ content: r.content, login: r.user!.login }));
+    while (true) {
+        const response = await client.reactions.listForIssueComment({
+            owner,
+            repo,
+            comment_id: commentId,
+            per_page: perPage,
+            page,
+        });
+
+        reactions.push(
+            ...response.data
+                .filter((r) => r.user !== null)
+                .map((r) => ({ content: r.content, login: r.user!.login })),
+        );
+
+        if (response.data.length < perPage) break;
+        page += 1;
+    }
+
+    return reactions;
 }
 
 /**
