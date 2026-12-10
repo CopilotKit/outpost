@@ -212,9 +212,33 @@ describe('SyncEventLog', () => {
         const onFilterChange = vi.fn();
         render(<SyncEventLog events={MOCK_SYNC_EVENTS} onFilterChange={onFilterChange} />);
         fireEvent.change(screen.getByTestId('filter-status'), { target: { value: 'failed' } });
-        expect(onFilterChange).toHaveBeenCalledWith(
-            expect.objectContaining({ status: 'failed' }),
+        expect(onFilterChange).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
+    });
+
+    it('renders skipped status and its reason', () => {
+        const skipped: SyncEvent = {
+            id: 'se-skipped',
+            sourcePlugin: 'outpost',
+            targetPlugin: 'linear',
+            ticketId: 'TK-111',
+            action: 'status_change',
+            status: 'skipped',
+            skipReason: 'No Linear state mapped for Outpost status "WAITING_ON_TEAM".',
+            createdAt: new Date().toISOString(),
+        };
+        render(<SyncEventLog events={[skipped]} onFilterChange={vi.fn()} />);
+
+        expect(screen.getByTestId('event-row-se-skipped').textContent).toContain('Skipped');
+        expect(screen.getByTestId('event-row-se-skipped').textContent).toContain(
+            'No Linear state mapped for Outpost status "WAITING_ON_TEAM".',
         );
+    });
+
+    it('filters by skipped status', () => {
+        const onFilterChange = vi.fn();
+        render(<SyncEventLog events={MOCK_SYNC_EVENTS} onFilterChange={onFilterChange} />);
+        fireEvent.change(screen.getByTestId('filter-status'), { target: { value: 'skipped' } });
+        expect(onFilterChange).toHaveBeenCalledWith(expect.objectContaining({ status: 'skipped' }));
     });
 
     it('shows empty state when no events', () => {

@@ -80,6 +80,8 @@ describe('handleTrackerSync', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        mockIsInternalTracker.mockReturnValue(false);
+        mockIsEchoEvent.mockResolvedValue(false);
         // Cast to satisfy the type — tests only exercise the methods we mock
         handler = createTrackerSyncHandler(mockEngine as never);
     });
@@ -168,8 +170,165 @@ describe('handleTrackerSync', () => {
             'RESOLVED',
         );
         expect(mockRecordSyncEvent).toHaveBeenCalledWith(
-            'outpost', 'github', 'ticket', 'tkt-1',
-            'status_change', 'abc123hash', 'success',
+            'outpost',
+            'github',
+            'ticket',
+            'tkt-1',
+            'status_change',
+            'abc123hash',
+            'success',
+        );
+    });
+
+    it('records skipped status and reason when adapter declines the push', async () => {
+        const mockPlugin = {
+            name: 'linear',
+            pushStatusChange: vi.fn().mockResolvedValue({
+                skipped: true,
+                reason: 'No Linear state mapped for WAITING_ON_TEAM',
+            }),
+        };
+        mockGetPlugin.mockReturnValue(mockPlugin);
+        mockPrismaTicketExternalLink.findUnique.mockResolvedValue({
+            ...sampleLink,
+            plugin: 'linear',
+        });
+        mockIsEchoEvent.mockResolvedValue(false);
+        const ctx = makeContext();
+
+        const result = await handler(
+            {
+                ticketId: 'tkt-1',
+                targetPlugin: 'linear',
+                action: 'status_change',
+                changeData: { status: 'WAITING_ON_TEAM' },
+            },
+            ctx,
+        );
+
+        expect(result).toMatchObject({
+            success: true,
+            data: {
+                skipped: true,
+                reason: 'No Linear state mapped for WAITING_ON_TEAM',
+            },
+        });
+        expect(mockRecordSyncEvent).toHaveBeenCalledWith(
+            'outpost',
+            'linear',
+            'ticket',
+            'tkt-1',
+            'status_change',
+            'abc123hash',
+            'skipped',
+            'No Linear state mapped for WAITING_ON_TEAM',
+        );
+        expect(vi.mocked(ctx.reportProgress).mock.calls.at(-1)).toEqual([100]);
+    });
+
+    it('records skipped when an assignee mapping is missing', async () => {
+        const mockPlugin = {
+            name: 'linear',
+            pushAssignee: vi.fn().mockResolvedValue({
+                skipped: true,
+                reason: 'No Linear identity mapped for Outpost member "tm-2"',
+            }),
+        };
+        mockGetPlugin.mockReturnValue(mockPlugin);
+        mockIsInternalTracker.mockReturnValue(true);
+        mockPrismaTicketExternalLink.findUnique.mockResolvedValue({
+            ...sampleLink,
+            plugin: 'linear',
+        });
+        mockIsEchoEvent.mockResolvedValue(false);
+
+        const result = await handler(
+            {
+                ticketId: 'tkt-1',
+                targetPlugin: 'linear',
+                action: 'assignee_change',
+                changeData: { member: { id: 'tm-2', name: 'Bob', email: 'bob@example.com' } },
+            },
+            makeContext(),
+        );
+
+        expect(result).toMatchObject({ success: true, data: { skipped: true } });
+        expect(mockRecordSyncEvent).toHaveBeenCalledWith(
+            'outpost',
+            'linear',
+            'ticket',
+            'tkt-1',
+            'assignee_change',
+            'abc123hash',
+            'skipped',
+            'No Linear identity mapped for Outpost member "tm-2"',
+        );
+    });
+
+    it('records skipped for an action the target cannot perform', async () => {
+        const mockPlugin = { name: 'github', pushPriority: vi.fn() };
+        mockGetPlugin.mockReturnValue(mockPlugin);
+        mockIsInternalTracker.mockReturnValue(false);
+        mockPrismaTicketExternalLink.findUnique.mockResolvedValue(sampleLink);
+        mockIsEchoEvent.mockResolvedValue(false);
+
+        const result = await handler(
+            {
+                ticketId: 'tkt-1',
+                targetPlugin: 'github',
+                action: 'priority_change',
+                changeData: { priority: 'HIGH' },
+            },
+            makeContext(),
+        );
+
+        expect(result).toMatchObject({ success: true, data: { skipped: true } });
+        expect(mockRecordSyncEvent).toHaveBeenCalledWith(
+            'outpost',
+            'github',
+            'ticket',
+            'tkt-1',
+            'priority_change',
+            'abc123hash',
+            'skipped',
+            'Cannot set priority on non-internal tracker "github"',
+        );
+    });
+
+    it('records skipped for an invalid priority without calling the adapter', async () => {
+        const mockPlugin = { name: 'linear', pushPriority: vi.fn() };
+        mockGetPlugin.mockReturnValue(mockPlugin);
+        mockIsInternalTracker.mockReturnValue(true);
+        mockPrismaTicketExternalLink.findUnique.mockResolvedValue({
+            ...sampleLink,
+            plugin: 'linear',
+        });
+        mockIsEchoEvent.mockResolvedValue(false);
+
+        const result = await handler(
+            {
+                ticketId: 'tkt-1',
+                targetPlugin: 'linear',
+                action: 'priority_change',
+                changeData: { priority: null },
+            },
+            makeContext(),
+        );
+
+        expect(result).toMatchObject({
+            success: true,
+            data: { skipped: true, reason: 'Unsupported priority "null"' },
+        });
+        expect(mockPlugin.pushPriority).not.toHaveBeenCalled();
+        expect(mockRecordSyncEvent).toHaveBeenCalledWith(
+            'outpost',
+            'linear',
+            'ticket',
+            'tkt-1',
+            'priority_change',
+            'abc123hash',
+            'skipped',
+            'Unsupported priority "null"',
         );
     });
 
@@ -247,8 +406,14 @@ describe('handleTrackerSync', () => {
         expect(result.success).toBe(false);
         expect(result.error).toBe('API 500');
         expect(mockRecordSyncEvent).toHaveBeenCalledWith(
-            'outpost', 'github', 'ticket', 'tkt-1',
-            'status_change', 'abc123hash', 'failure', 'API 500',
+            'outpost',
+            'github',
+            'ticket',
+            'tkt-1',
+            'status_change',
+            'abc123hash',
+            'failure',
+            'API 500',
         );
     });
 

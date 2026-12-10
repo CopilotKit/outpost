@@ -11,6 +11,12 @@ import type { SystemSyncStatus, SyncEvent } from '@/lib/mock-sync';
 import { cn } from '@/lib/utils';
 import { apiFetch } from '@/lib/api-fetch';
 
+type SyncEventApiRow = Omit<SyncEvent, 'status' | 'ticketId'> & {
+    status: SyncEvent['status'] | 'failure';
+    ticketId?: string;
+    entityId?: string;
+};
+
 export default function SyncPage() {
     const [systems, setSystems] = useState<SystemSyncStatus[]>([]);
     const [events, setEvents] = useState<SyncEvent[]>([]);
@@ -32,10 +38,22 @@ export default function SyncPage() {
         try {
             const params = new URLSearchParams();
             if (filters?.sourcePlugin) params.set('sourcePlugin', filters.sourcePlugin);
-            if (filters?.status) params.set('status', filters.status);
+            if (filters?.status) {
+                params.set('status', filters.status === 'failed' ? 'failure' : filters.status);
+            }
             const res = await apiFetch(`/api/sync/events?${params.toString()}`);
             const data = await res.json();
-            setEvents(data.events);
+            setEvents(
+                (data.events as SyncEventApiRow[]).map((event) => ({
+                    ...event,
+                    ticketId: event.ticketId ?? event.entityId ?? '',
+                    status: event.status === 'failure' ? 'failed' : event.status,
+                    skipReason:
+                        event.skipReason ??
+                        (event.status === 'skipped' ? (event.error ?? undefined) : undefined),
+                    errorMessage: event.errorMessage ?? event.error ?? undefined,
+                })),
+            );
         } catch {
             // noop
         }
