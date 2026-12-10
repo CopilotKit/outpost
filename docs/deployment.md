@@ -61,30 +61,32 @@ every branch a service deploys from.
 | outpost-slack-bot   | Worker     | 3002                      | GET /health     |
 | outpost-teams-bot   | Web        | 3978 (bot), 3003 (health) | GET /health     |
 | outpost-linear-sync | Web        | 3004                      | GET /health     |
-| outpost-worker      | Worker     | 3005 (image default)      | GET /health     |
+| outpost-worker      | Worker     | 3005 (code default)       | GET /health     |
 | outpost-db          | PostgreSQL | --                        | --              |
 
-Ports are the code's defaults (`process.env.PORT`/`HEALTH_PORT` fallback) — Railway may assign different values via its own `PORT` env var per service.
+Ports are the code's defaults (`process.env.PORT`/`HEALTH_PORT` fallback). Railway may assign a
+service's `PORT`; the worker uses it when `HEALTH_PORT` is not explicitly set, and otherwise
+prefers `HEALTH_PORT`.
 
 **Five** services read the same `HEALTH_PORT` variable, each with a different fallback:
 
-| Service               | Fallback in code | Pinned by its Dockerfile |
-| --------------------- | ---------------- | ------------------------ |
-| `outpost-discord-bot` | 3001             | `ENV HEALTH_PORT=3001`   |
-| `outpost-slack-bot`   | 3002             | `ENV HEALTH_PORT=3002`   |
-| `outpost-teams-bot`   | 3003             | `ENV HEALTH_PORT=3003`   |
-| `outpost-linear-sync` | 3004             | (not pinned)             |
-| `outpost-worker`      | 3003             | `ENV HEALTH_PORT=3005`   |
+| Service               | Fallback in code | Pinned by its Dockerfile   |
+| --------------------- | ---------------- | -------------------------- |
+| `outpost-discord-bot` | 3001             | `ENV HEALTH_PORT=3001`     |
+| `outpost-slack-bot`   | 3002             | `ENV HEALTH_PORT=3002`     |
+| `outpost-teams-bot`   | 3003             | `ENV HEALTH_PORT=3003`     |
+| `outpost-linear-sync` | 3004             | (not pinned)               |
+| `outpost-worker`      | 3005             | (not pinned; code default) |
 
-What separates them in a deployed environment is each image pinning its own value — not the
-variable itself. So a single `HEALTH_PORT` in a shared local `.env` collapses **all five**
-onto that one port rather than separating anything: `.env.example`'s `HEALTH_PORT=3005` suits
-running one service at a time, and running several together needs a per-process override.
+Some images pin their own value, while the others use their code defaults. A single
+`HEALTH_PORT` in a shared local `.env` puts **all five** on that one port: the value in
+`.env.example` suits running one service at a time; running several together needs a
+per-process override.
 
-One further asymmetry: the worker resolves `PORT ?? HEALTH_PORT ?? 3003`
-(`apps/worker/src/index.ts`), so a platform-injected `PORT` **overrides** `HEALTH_PORT` — and
-since its Dockerfile probes 3005 unconditionally, an injected `PORT` moves the listener while
-the health check keeps checking 3005.
+The worker uses a non-empty `HEALTH_PORT`, then a non-empty `PORT`, then 3005. Its
+Dockerfile probes the same chain. An invalid selected value prevents startup. If both
+ports are valid but differ, the worker logs a configuration warning: the platform's
+target port must use `HEALTH_PORT` as well.
 
 Several services use `PORT` and `HEALTH_PORT` for **different** listeners rather than as
 alternatives — the Teams bot serves health on `HEALTH_PORT` (3003) and the Bot Framework
@@ -315,7 +317,7 @@ All seven services expose health endpoints returning JSON:
 - Slack bot: `GET /health` (port 3002)
 - Teams bot: `GET /health` (port 3003)
 - Linear sync: `GET /health` (port 3004)
-- Worker: `GET /health` (port 3005 — set by `ENV HEALTH_PORT=3005` in its Dockerfile; a platform-injected `PORT` takes precedence over `HEALTH_PORT`)
+- Worker: `GET /health` (port 3005 by default; `HEALTH_PORT` takes precedence when explicitly set, otherwise `PORT`, and the Dockerfile probes the same chain)
 
 ## Database Setup
 

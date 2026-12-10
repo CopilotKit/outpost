@@ -184,7 +184,11 @@ function truncate(reason: string): string {
 /**
  * Resolve the health-server port from the environment.
  *
- * `??` is not enough: an empty or non-numeric PORT (a cleared platform variable,
+ * HEALTH_PORT is the health listener's variable, matching the sibling services.
+ * PORT remains a fallback for existing deployments that only set it, but an
+ * explicit HEALTH_PORT wins when a platform injects both.
+ *
+ * `??` is not enough: an empty or non-numeric value (a cleared platform variable,
  * or a reference variable that failed to resolve) parses to NaN, and
  * `server.listen(NaN)` throws ERR_SOCKET_BAD_PORT synchronously at module scope
  * — killing the process before anything binds, which is precisely the opaque
@@ -193,22 +197,21 @@ function truncate(reason: string): string {
  */
 export function resolvePort(
     env: { PORT?: string; HEALTH_PORT?: string },
-    fallback = 3003,
+    fallback = 3005,
 ): { port: number; source: string; warning: string | null; fatal: boolean } {
     const candidates: Array<[string, string | undefined]> = [
-        ['PORT', env.PORT],
         ['HEALTH_PORT', env.HEALTH_PORT],
+        ['PORT', env.PORT],
     ];
 
     for (const [source, raw] of candidates) {
-        if (raw === undefined || raw.trim() === '') continue;
+        if (raw === undefined || raw === '') continue;
 
         // Validated against the RAW value, not a trimmed one. The container
-        // healthcheck probes `${PORT:-...}` verbatim, so `PORT=" 3000"` makes
-        // wget request `http://127.0.0.1: 3000/health` — an invalid URL that
-        // fails every time — while this process binds 3000 and answers 200 to
-        // anything that reaches it. Trimming here would make the one input class
-        // that actually produces that failure non-fatal.
+        // healthcheck probes ${HEALTH_PORT:-${PORT:-3005}} verbatim, so
+        // HEALTH_PORT=" 3000" makes wget request an invalid URL that fails every
+        // time while this process binds 3000 and answers 200 to anything that
+        // reaches it. Trimming here would make that failure non-fatal.
         const trimmed = raw;
         // Number.parseInt is lenient in a way that matters here: it reads a
         // numeric PREFIX, so "3003abc" becomes 3003, "80.9" becomes 80 and "1e4"
@@ -220,18 +223,33 @@ export function resolvePort(
         // OS-assigned ephemeral port, so the server comes up somewhere nothing
         // probes and logs a confident "listening on port 0".
         if (numeric && parsed >= 1 && parsed <= 65535) {
+            const alternateName = source === 'HEALTH_PORT' ? 'PORT' : 'HEALTH_PORT';
+            const alternate = source === 'HEALTH_PORT' ? env.PORT : env.HEALTH_PORT;
+            if (alternate !== undefined && /^\d+$/.test(alternate)) {
+                const alternatePort = Number(alternate);
+                if (alternatePort !== parsed) {
+                    return {
+                        port: parsed,
+                        source,
+                        warning:
+                            `${alternateName}=${alternate} differs from ${source}=${raw}; ` +
+                            `configure the platform target port to use ${source}`,
+                        fatal: false,
+                    };
+                }
+            }
             return { port: parsed, source, warning: null, fatal: false };
         }
 
         // Falling back would be worse than failing. The container healthcheck in
-        // apps/worker/Dockerfile probes ${PORT:-${HEALTH_PORT:-3003}}, and
-        // shell :- substitutes only for unset or EMPTY — so PORT="abc" leaves
-        // wget asking for http://127.0.0.1:abc/health while this process serves
-        // happily on 3003. The probe can never succeed, the container dies in
-        // ~90s, and /health answered 200 the whole way: the opaque "replicas
-        // never became healthy" signal this module exists to delete. A wrong
-        // port is unreportable over that port by construction, so it is fatal
-        // for the same reason EADDRINUSE is.
+        // apps/worker/Dockerfile probes ${HEALTH_PORT:-${PORT:-3005}}, and shell
+        // :- substitutes only for unset or EMPTY — so HEALTH_PORT="abc" leaves
+        // wget asking for an invalid URL while this process serves happily on
+        // 3005. The probe can never succeed, the container dies in ~90s, and
+        // /health answered 200 the whole way: the opaque "replicas never became
+        // healthy" signal this module exists to delete. A wrong port is
+        // unreportable over that port by construction, so it is fatal for the
+        // same reason EADDRINUSE is.
         return {
             port: fallback,
             source: 'default',
