@@ -124,7 +124,9 @@ describe('GET /api/agents', () => {
             expect.objectContaining({
                 where: expect.objectContaining({
                     OR: expect.arrayContaining([
-                        expect.objectContaining({ name: expect.objectContaining({ contains: 'classifier' }) }),
+                        expect.objectContaining({
+                            name: expect.objectContaining({ contains: 'classifier' }),
+                        }),
                     ]),
                 }),
             }),
@@ -207,7 +209,9 @@ describe('DELETE /api/agents/[id]', () => {
         mockAgentFindUnique.mockResolvedValue(MOCK_AGENT);
         mockAgentDelete.mockResolvedValue(MOCK_AGENT);
 
-        const req = new NextRequest('http://localhost:3000/api/agents/agent-1', { method: 'DELETE' });
+        const req = new NextRequest('http://localhost:3000/api/agents/agent-1', {
+            method: 'DELETE',
+        });
         const res = await DELETE(req as never, { params: Promise.resolve({ id: 'agent-1' }) });
         const body = await res.json();
 
@@ -231,17 +235,18 @@ describe('POST /api/agents/[id]/run', () => {
         mockGetServerSession.mockResolvedValue(userSession('tm-1', 'ADMIN'));
     });
 
-    it('triggers a run and updates lastRun', async () => {
+    it('reports that runs are not available instead of a queued run', async () => {
         mockAgentFindUnique.mockResolvedValue(MOCK_AGENT);
-        mockAgentUpdate.mockResolvedValue({ ...MOCK_AGENT, lastRun: new Date() });
 
         const req = makeJsonRequest('http://localhost:3000/api/agents/agent-1/run', {});
         const res = await RUN(req as never, { params: Promise.resolve({ id: 'agent-1' }) });
         const body = await res.json();
 
-        expect(res.status).toBe(202);
-        expect(body.status).toBe('queued');
-        expect(mockAgentUpdate).toHaveBeenCalledTimes(1);
+        expect(res.status).toBe(501);
+        expect(body.error).toContain('not available yet');
+        expect(body.status).toBeUndefined();
+        // Nothing ran, so nothing may claim it did.
+        expect(mockAgentUpdate).not.toHaveBeenCalled();
     });
 
     it('returns 404 for non-existent agent', async () => {
@@ -308,7 +313,11 @@ describe('Agent form validation', () => {
     it('fails when webhook URL is not valid', () => {
         const errors = validateAgentForm({
             ...validData,
-            config: { triggerType: 'manual', actionType: 'custom_webhook', webhookUrl: 'not-a-url' },
+            config: {
+                triggerType: 'manual',
+                actionType: 'custom_webhook',
+                webhookUrl: 'not-a-url',
+            },
         });
         expect(errors.webhookUrl).toBe('Must be a valid URL');
     });
@@ -328,7 +337,11 @@ describe('Agent form validation', () => {
     it('passes for valid interval trigger', () => {
         const errors = validateAgentForm({
             ...validData,
-            config: { triggerType: 'interval', actionType: 'classify_tickets', intervalMinutes: 15 },
+            config: {
+                triggerType: 'interval',
+                actionType: 'classify_tickets',
+                intervalMinutes: 15,
+            },
         });
         expect(Object.keys(errors)).toHaveLength(0);
     });
