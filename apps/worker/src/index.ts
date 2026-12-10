@@ -488,7 +488,7 @@ try {
         `[Worker] /health on ${port} reports 503 ("${boot.error}") for ${BOOT_FAILURE_LINGER_MS}ms, ` +
             `then this process exits 1 so Railway's restart policy retries. ` +
             `A missing table or column here means the database does not match schema.prisma — ` +
-            `check the schema-drift guard in apps/worker/start.sh.`,
+            `check the schema-drift guard in packages/outpost/db/schema-drift-guard.sh.`,
     );
     setTimeout(() => {
         console.error(
