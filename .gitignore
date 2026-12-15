@@ -68,6 +68,10 @@ package-lock.json
 yarn.lock
 .claude/worktrees/
 
+# Staff-only Claude Code skills live in CopilotKit's internal skills plugin
+# (`outpost` module), not in this public repo.
+.claude/skills/
+
 # Local AI review pipeline session state (create-review / review-changes)
 .chalk/
 
