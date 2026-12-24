@@ -11,7 +11,7 @@
  *      and sort descending with a defined tie-break order.
  *
  * The skill is the source of truth for the rules; keep this in sync with
- * `.claude/skills/front-door-triage/SKILL.md`.
+ * the `outpost-front-door-triage` skill (internal skills plugin).
  */
 
 // ─── Six front-door categories ────────────────────────────────────────────────

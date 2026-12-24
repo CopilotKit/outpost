@@ -1,24 +1,16 @@
 # Weekly Community Signal — workflow + migration map
 
-The cross-source (Discord + GitHub) weekly community report. Today: runnable Claude Code skill suite under [`.claude/skills/`](../../.claude/skills/) at repo root. Soon: native TS implementation inside `packages/outpost/*` + `apps/web/*` tracked by [#66](https://github.com/CopilotKit/outpost/issues/66).
+The cross-source (Discord + GitHub) weekly community report. Today: a staff-only Claude Code skill suite in CopilotKit's internal skills plugin (`outpost` module), run from a checkout of this repo. Soon: native TS implementation inside `packages/outpost/*` + `apps/web/*` tracked by [#66](https://github.com/CopilotKit/outpost/issues/66).
 
 ## How to run it today
 
-1. Prereqs (see [`CLAUDE.md`](../../CLAUDE.md)): `mcp-discord` MCP server installed, `gh` CLI authenticated, Notion MCP authenticated, `SLACK_WEBHOOK_URL_1` set in `.claude/settings.local.json` `env` block.
+1. Install the `outpost` skills from the internal skills plugin. Prereqs (see [`CLAUDE.md`](../../CLAUDE.md)): `mcp-discord` MCP server installed, `gh` CLI authenticated, Notion MCP authenticated, `SLACK_WEBHOOK_URL_1` set in `.claude/settings.local.json` `env` block.
 2. From this repo with Claude Code attached: say "go" or "run the weekly report."
-3. The `weekly-report` orchestrator pulls Discord + GitHub for both communities, fans out subagents, writes the Notion report under [Community Signals](https://www.notion.so/copilotkit/Community-Signals-3673aa38185280bca71fd328d765668d), and emits a Slack TL;DR JSON.
+3. The `outpost-weekly-report` orchestrator pulls Discord + GitHub for both communities, fans out subagents, writes the Notion report under [Community Signals](https://www.notion.so/copilotkit/Community-Signals-3673aa38185280bca71fd328d765668d), and emits a Slack TL;DR JSON.
 
 ## What's in the skill suite
 
-See [`CLAUDE.md`](../../CLAUDE.md) for the routine spec + trigger phrases. Skills:
-
-- [`weekly-report`](../../.claude/skills/weekly-report/SKILL.md) — Fri→Fri orchestrator
-- [`front-door-triage`](../../.claude/skills/front-door-triage/SKILL.md) — five P0 categories
-- [`deep-read-issue`](../../.claude/skills/deep-read-issue/SKILL.md) — subagent for issue + fix-PR depth
-- [`enrich-reporter`](../../.claude/skills/enrich-reporter/SKILL.md) — `gh api users/<login>` enterprise enrichment
-- [`enterprise`](../../.claude/skills/enterprise/SKILL.md) — Enterprise Surfaces + Reporters with prior-week trend
-- [`topic-search`](../../.claude/skills/topic-search/SKILL.md) — generic cross-repo lookup
-- [`slack-tldr`](../../.claude/skills/slack-tldr/SKILL.md) — locked Slack JSON payload format
+`outpost-weekly-report` orchestrates the run and delegates to the other `outpost-*` skills (front-door triage, issue deep-reads, reporter enrichment, enterprise view, topic search, the Slack TL;DR). The skills are the source of truth for the rules; the Notion Playbook page is the human-readable copy.
 
 ## Migration map (skill → Outpost native)
 
