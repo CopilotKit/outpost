@@ -29,6 +29,7 @@ vi.mock('./config.js', async (importOriginal) => ({
 
 import { AI_CONFIDENCE } from '@copilotkit/outpost/shared';
 import { AIPipeline, SUPPRESSED_RESPONSE_TEXT } from './pipeline.js';
+import { EmptyModelResponseError } from './generator.js';
 import { assessGroundedness } from './groundedness.js';
 import { describeVerdict, lintDraft } from './eval/linter.js';
 import { AI_DISCLAIMER, AI_DISCLAIMER_ESCALATED, AI_DISCLAIMER_REVIEWED } from './formatter.js';
@@ -1408,6 +1409,41 @@ describe('AIPipeline', () => {
             );
 
             expect(chunks).toEqual([SUPPRESSED_RESPONSE_TEXT]);
+        });
+
+        it('replaces an empty completed stream with the handoff', async () => {
+            mockGenerateStream.mockReturnValue(
+                (async function* (): AsyncIterable<string> {
+                    yield* streamOf();
+                    throw new EmptyModelResponseError();
+                })(),
+            );
+
+            const chunks = await collect(
+                pipeline.generateStreamingResponse('q', { source: 'web' }),
+            );
+            expect(chunks).toEqual([SUPPRESSED_RESPONSE_TEXT]);
+        });
+
+        it('propagates provider stream failures without publishing a partial draft', async () => {
+            mockGenerateStream.mockReturnValue(
+                (async function* (): AsyncIterable<string> {
+                    yield 'partial draft';
+                    throw new Error('provider stream failed');
+                })(),
+            );
+
+            const chunks: string[] = [];
+            await expect(
+                (async () => {
+                    for await (const chunk of pipeline.generateStreamingResponse('q', {
+                        source: 'web',
+                    })) {
+                        chunks.push(chunk);
+                    }
+                })(),
+            ).rejects.toThrow('provider stream failed');
+            expect(chunks).toEqual([]);
         });
 
         it('passes the retrieved sources and history through to the generator', async () => {
