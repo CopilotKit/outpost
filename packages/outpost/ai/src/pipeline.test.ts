@@ -1376,6 +1376,40 @@ describe('AIPipeline', () => {
             expect(chunks).toEqual(['Use the ', '`useCopilotAction` ', 'hook.']);
         });
 
+        it('queries docs and code for the same question as the buffered path', async () => {
+            mockGenerateStream.mockReturnValue(streamOf('ok'));
+
+            await collect(pipeline.generateStreamingResponse('q', { source: 'web' }));
+
+            expect(mockSearchDocs).toHaveBeenCalledWith({ query: 'q', limit: 4 });
+            expect(mockSearchCode).toHaveBeenCalledWith({ query: 'q', limit: 4 });
+        });
+
+        it('passes the interleaved docs and code sources to the generator', async () => {
+            mockSearchDocs.mockResolvedValue([
+                {
+                    title: 'docs page',
+                    content: 'docs content',
+                    score: 0.9,
+                    sourceUrl: 'https://docs.copilotkit.ai/page',
+                },
+            ]);
+            mockSearchCode.mockResolvedValue([
+                {
+                    title: 'src/answer.ts',
+                    content: 'code content',
+                    score: 0.8,
+                    sourceUrl: 'https://github.com/CopilotKit/outpost/blob/main/src/answer.ts',
+                },
+            ]);
+            mockGenerateStream.mockReturnValue(streamOf('ok'));
+
+            await collect(pipeline.generateStreamingResponse('q', { source: 'web' }));
+
+            const sources = mockGenerateStream.mock.calls[0][1] as SearchResult[];
+            expect(sources.map((source) => source.title)).toEqual(['src/answer.ts', 'docs page']);
+        });
+
         it('yields ONLY the replacement copy when the buffered draft is suppressed', async () => {
             mockGenerateStream.mockReturnValue(
                 streamOf(
@@ -1426,6 +1460,25 @@ describe('AIPipeline', () => {
                 sampleSearchResults,
                 history,
             );
+        });
+
+        it('still yields when a search method throws synchronously', async () => {
+            mockSearchDocs.mockImplementationOnce(() => {
+                throw new Error('sync docs failure');
+            });
+            mockGenerateStream.mockReturnValue(streamOf('best effort'));
+            const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+            try {
+                const chunks = await collect(
+                    pipeline.generateStreamingResponse('q', { source: 'web' }),
+                );
+
+                expect(chunks).toEqual(['best effort']);
+                expect(mockSearchCode).toHaveBeenCalledWith({ query: 'q', limit: 4 });
+            } finally {
+                error.mockRestore();
+            }
         });
 
         it('still yields when Pathfinder is down (empty sources)', async () => {
