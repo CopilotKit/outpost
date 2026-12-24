@@ -71,19 +71,24 @@ function createSyncEventStore() {
                 // Source/target matching (supports { not: ... } syntax)
                 if (w.sourcePlugin) {
                     if (typeof w.sourcePlugin === 'object' && 'not' in w.sourcePlugin) {
-                        if (e.sourcePlugin === (w.sourcePlugin as { not: string }).not) return false;
+                        if (e.sourcePlugin === (w.sourcePlugin as { not: string }).not)
+                            return false;
                     } else if (e.sourcePlugin !== w.sourcePlugin) return false;
                 }
                 if (w.targetPlugin) {
                     if (typeof w.targetPlugin === 'object' && 'not' in w.targetPlugin) {
-                        if (e.targetPlugin === (w.targetPlugin as { not: string }).not) return false;
+                        if (e.targetPlugin === (w.targetPlugin as { not: string }).not)
+                            return false;
                     } else if (e.targetPlugin !== w.targetPlugin) return false;
                 }
 
-                // Status filtering (for conflict detector: { not: 'conflict' })
+                // Status filtering (conflict detector: { not: 'conflict' }; echo
+                // guard: { in: ['pending', 'success'] })
                 if (w.status) {
                     if (typeof w.status === 'object' && 'not' in w.status) {
                         if (e.status === (w.status as { not: string }).not) return false;
+                    } else if (typeof w.status === 'object' && 'in' in w.status) {
+                        if (!(w.status as { in: string[] }).in.includes(e.status)) return false;
                     } else if (e.status !== w.status) return false;
                 }
 
@@ -94,7 +99,16 @@ function createSyncEventStore() {
 
                 return true;
             });
-            return match ? { id: match.id, createdAt: match.createdAt, sourcePlugin: match.sourcePlugin, targetPlugin: match.targetPlugin, action: match.action, payloadHash: match.payloadHash } : null;
+            return match
+                ? {
+                      id: match.id,
+                      createdAt: match.createdAt,
+                      sourcePlugin: match.sourcePlugin,
+                      targetPlugin: match.targetPlugin,
+                      action: match.action,
+                      payloadHash: match.payloadHash,
+                  }
+                : null;
         }),
         create: vi.fn(async (args: { data: Record<string, unknown> }) => {
             const id = `se-${nextId++}`;
@@ -113,6 +127,16 @@ function createSyncEventStore() {
             events.push(event);
             return { id };
         }),
+        update: vi.fn(
+            async (args: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+                const event = events.find((e) => e.id === args.where.id);
+                if (event) {
+                    event.status = args.data.status as string;
+                    event.error = (args.data.error as string) ?? null;
+                }
+                return event;
+            },
+        ),
     };
 }
 
@@ -303,8 +327,13 @@ describe('SyncEngine edge cases and failure paths', () => {
 
             await expect(
                 engine.recordSyncEvent(
-                    'outpost', 'github', 'ticket', 'tkt-1',
-                    'status_change', 'hash', 'success',
+                    'outpost',
+                    'github',
+                    'ticket',
+                    'tkt-1',
+                    'status_change',
+                    'hash',
+                    'success',
                 ),
             ).rejects.toThrow('DB write failed');
         });
@@ -312,7 +341,7 @@ describe('SyncEngine edge cases and failure paths', () => {
 
     describe('computeHash edge cases', () => {
         it('handles null/undefined values in change data', () => {
-            const h1 = engine.computeHash('tkt-1', 'github', 'status_change', {
+            const h1 = engine.computeHash('tkt-1', 'status_change', {
                 status: undefined,
                 priority: null,
                 comment: undefined,
@@ -323,7 +352,7 @@ describe('SyncEngine edge cases and failure paths', () => {
         });
 
         it('handles empty string change data', () => {
-            const h = engine.computeHash('tkt-1', 'github', 'comment', {
+            const h = engine.computeHash('tkt-1', 'comment', {
                 comment: '',
             });
             expect(h).toMatch(/^[0-9a-f]{16}$/);
@@ -343,9 +372,9 @@ describe('EchoGuard edge cases', () => {
         };
         const guard = new EchoGuard(deps, 60_000);
 
-        await expect(
-            guard.shouldSync('linear', 'github', 'tkt-1', 'hash123'),
-        ).rejects.toThrow('DB read error');
+        await expect(guard.shouldSync('github', 'tkt-1', 'hash123')).rejects.toThrow(
+            'DB read error',
+        );
     });
 
     it('handles Prisma failure in recordSync gracefully', async () => {
@@ -377,9 +406,9 @@ describe('ConflictDetector edge cases', () => {
         };
         const detector = new ConflictDetector(deps, 60_000);
 
-        await expect(
-            detector.detectConflict('linear', 'tkt-1', 'status_change'),
-        ).rejects.toThrow('DB read error');
+        await expect(detector.detectConflict('linear', 'tkt-1', 'status_change')).rejects.toThrow(
+            'DB read error',
+        );
     });
 
     it('resolves conflict with null values', () => {
@@ -425,7 +454,13 @@ describe('fanoutToGitHub failure paths', () => {
         expect(result.pushed).toBe(false);
         expect(result.error).toBe('Rate limited');
         expect(deps.echoGuard.recordSync).toHaveBeenCalledWith(
-            'linear', 'github', 'tkt-1', 'comment', expect.any(String), 'failure', 'Rate limited',
+            'linear',
+            'github',
+            'tkt-1',
+            'comment',
+            expect.any(String),
+            'failure',
+            'Rate limited',
         );
     });
 
@@ -437,7 +472,13 @@ describe('fanoutToGitHub failure paths', () => {
         expect(result.pushed).toBe(false);
         expect(result.error).toBe('Not Found');
         expect(deps.echoGuard.recordSync).toHaveBeenCalledWith(
-            'linear', 'github', 'tkt-1', 'label_change', expect.any(String), 'failure', 'Not Found',
+            'linear',
+            'github',
+            'tkt-1',
+            'label_change',
+            expect.any(String),
+            'failure',
+            'Not Found',
         );
     });
 
@@ -744,13 +785,14 @@ describe('Integration: Linear webhook -> Outpost -> GitHub fan-out', () => {
         };
 
         const fanoutResult = await fanoutStatusChange(
-            fanoutDeps, githubLink, TicketStatus.RESOLVED, 'linear',
+            fanoutDeps,
+            githubLink,
+            TicketStatus.RESOLVED,
+            'linear',
         );
 
         expect(fanoutResult.pushed).toBe(true);
-        expect(github.pushStatusChange).toHaveBeenCalledWith(
-            githubLink, TicketStatus.RESOLVED,
-        );
+        expect(github.pushStatusChange).toHaveBeenCalledWith(githubLink, TicketStatus.RESOLVED);
     });
 });
 
@@ -759,10 +801,7 @@ describe('Integration: Echo prevention flow', () => {
         // Use a real in-memory sync event store
         const store = createSyncEventStore();
 
-        const echoGuard = new EchoGuard(
-            { prisma: { syncEvent: store } },
-            60_000,
-        );
+        const echoGuard = new EchoGuard({ prisma: { syncEvent: store } }, 60_000);
 
         const fanoutDeps: GitHubFanoutDeps = {
             adapter: {
@@ -777,68 +816,48 @@ describe('Integration: Echo prevention flow', () => {
             echoGuard,
         };
 
-        // Step 1: Outpost pushes status change to GitHub (simulating the outbound push)
-        // Record that we pushed from "linear" to "github" for ticket tkt-1
+        // Step 1: Outpost pushes the status change to GitHub. A push is
+        // recorded with the plugin it was pushed TO as the target, so this
+        // is the row the guard has to find.
         const hash = EchoGuard.computeHash({
             entityId: 'tkt-1',
             action: 'status_change',
             status: TicketStatus.RESOLVED,
         });
 
-        await echoGuard.recordSync(
-            'linear', 'github', 'tkt-1', 'status_change', hash, 'success',
-        );
+        await echoGuard.recordSync('outpost', 'github', 'tkt-1', 'status_change', hash, 'success');
 
         // Verify the sync event was recorded
         expect(store.events).toHaveLength(1);
-        expect(store.events[0].sourcePlugin).toBe('linear');
+        expect(store.events[0].sourcePlugin).toBe('outpost');
         expect(store.events[0].targetPlugin).toBe('github');
 
-        // Step 2: GitHub fires a webhook back with the same change
-        // This simulates GitHub echoing back the status we just pushed
-        // The fan-out would check shouldSync from github -> linear
-        const shouldSync = await echoGuard.shouldSync(
-            'github', 'linear', 'tkt-1', hash,
-        );
+        // Step 2: GitHub fires a webhook back with the same change.
+        // This simulates GitHub echoing back the status we just pushed.
+        // The inbound path asks whether this change was already pushed TO
+        // github — which is the direction a push is recorded in.
+        const shouldSync = await echoGuard.shouldSync('github', 'tkt-1', hash);
 
         // Step 3: Echo should be detected
         expect(shouldSync).toBe(false);
 
-        // Step 4: fanoutStatusChange should skip the push
-        // Swap source/target for the echo scenario
+        // Step 4: the fan-out to GitHub is blocked, so the change is not
+        // pushed back to the plugin that handed it to us.
         const echoResult = await fanoutStatusChange(
-            fanoutDeps, githubLink, TicketStatus.RESOLVED, 'github',
+            fanoutDeps,
+            githubLink,
+            TicketStatus.RESOLVED,
+            'github',
         );
 
-        // The echo guard uses github->linear direction, but fanoutStatusChange
-        // pushes to github. Let's verify that the actual fanout with the echo
-        // guard correctly blocks when it detects the echo.
-        // Create a guard where shouldSync returns false for this specific case.
-        const mockGuard = {
-            shouldSync: vi.fn().mockResolvedValue(false),
-            recordSync: vi.fn().mockResolvedValue(undefined),
-        } as never;
-
-        const echoDeps: GitHubFanoutDeps = {
-            adapter: fanoutDeps.adapter,
-            echoGuard: mockGuard,
-        };
-
-        const blockedResult = await fanoutStatusChange(
-            echoDeps, githubLink, TicketStatus.RESOLVED, 'linear',
-        );
-
-        expect(blockedResult.pushed).toBe(false);
-        expect(blockedResult.skippedReason).toBe('echo detected');
-        expect(fanoutDeps.adapter.pushStatusChange).toHaveBeenCalledTimes(1);
+        expect(echoResult.pushed).toBe(false);
+        expect(echoResult.skippedReason).toBe('echo detected');
+        expect(fanoutDeps.adapter.pushStatusChange).not.toHaveBeenCalled();
     });
 
     it('allows sync when the payload hash differs (genuine change, not echo)', async () => {
         const store = createSyncEventStore();
-        const echoGuard = new EchoGuard(
-            { prisma: { syncEvent: store } },
-            60_000,
-        );
+        const echoGuard = new EchoGuard({ prisma: { syncEvent: store } }, 60_000);
 
         // Record a push of RESOLVED
         const hash1 = EchoGuard.computeHash({
@@ -846,9 +865,7 @@ describe('Integration: Echo prevention flow', () => {
             action: 'status_change',
             status: TicketStatus.RESOLVED,
         });
-        await echoGuard.recordSync(
-            'linear', 'github', 'tkt-1', 'status_change', hash1, 'success',
-        );
+        await echoGuard.recordSync('linear', 'github', 'tkt-1', 'status_change', hash1, 'success');
 
         // Now check for a DIFFERENT status change (CLOSED instead of RESOLVED)
         const hash2 = EchoGuard.computeHash({
@@ -857,9 +874,7 @@ describe('Integration: Echo prevention flow', () => {
             status: TicketStatus.CLOSED,
         });
 
-        const shouldSync = await echoGuard.shouldSync(
-            'github', 'linear', 'tkt-1', hash2,
-        );
+        const shouldSync = await echoGuard.shouldSync('github', 'tkt-1', hash2);
 
         // Different hash = not an echo, should proceed
         expect(shouldSync).toBe(true);
@@ -869,10 +884,7 @@ describe('Integration: Echo prevention flow', () => {
 describe('Integration: Conflict detection flow', () => {
     it('detects conflict when GitHub and Linear modify the same ticket status simultaneously', async () => {
         const store = createSyncEventStore();
-        const detector = new ConflictDetector(
-            { prisma: { syncEvent: store } },
-            60_000,
-        );
+        const detector = new ConflictDetector({ prisma: { syncEvent: store } }, 60_000);
 
         // Step 1: GitHub pushes a status change for tkt-1
         await store.create({
@@ -898,7 +910,7 @@ describe('Integration: Conflict detection flow', () => {
         expect(conflict!.field).toBe('status_change');
 
         // Step 4: A conflict SyncEvent was logged
-        const conflictEvents = store.events.filter(e => e.status === 'conflict');
+        const conflictEvents = store.events.filter((e) => e.status === 'conflict');
         expect(conflictEvents).toHaveLength(1);
         expect(conflictEvents[0].error).toContain('Conflict');
         expect(conflictEvents[0].error).toContain('linear');
@@ -911,10 +923,7 @@ describe('Integration: Conflict detection flow', () => {
 
     it('does not detect conflict for different actions on the same ticket', async () => {
         const store = createSyncEventStore();
-        const detector = new ConflictDetector(
-            { prisma: { syncEvent: store } },
-            60_000,
-        );
+        const detector = new ConflictDetector({ prisma: { syncEvent: store } }, 60_000);
 
         // GitHub pushes a comment
         await store.create({
@@ -938,10 +947,7 @@ describe('Integration: Conflict detection flow', () => {
 
     it('does not detect conflict from the same source', async () => {
         const store = createSyncEventStore();
-        const detector = new ConflictDetector(
-            { prisma: { syncEvent: store } },
-            60_000,
-        );
+        const detector = new ConflictDetector({ prisma: { syncEvent: store } }, 60_000);
 
         // Linear pushes a status change
         await store.create({
@@ -1008,8 +1014,8 @@ describe('Integration: Full round-trip flow', () => {
 
         // Both linear and github should be notified
         expect(jobsEnqueued).toHaveLength(2);
-        const linearJob = jobsEnqueued.find(j => j.payload.targetPlugin === 'linear');
-        const githubJob = jobsEnqueued.find(j => j.payload.targetPlugin === 'github');
+        const linearJob = jobsEnqueued.find((j) => j.payload.targetPlugin === 'linear');
+        const githubJob = jobsEnqueued.find((j) => j.payload.targetPlugin === 'github');
         expect(linearJob).toBeDefined();
         expect(githubJob).toBeDefined();
         expect(linearJob!.payload.action).toBe('new_issue');
@@ -1112,16 +1118,24 @@ describe('Integration: Concurrent sync events for the same ticket', () => {
 
         // Fire two changes concurrently on the same ticket
         const [statusResult, priorityResult] = await Promise.all([
-            engine.onTicketChange('tkt-concurrent', {
-                externalId: '',
-                action: 'status_change',
-                status: TicketStatus.RESOLVED,
-            }, 'discord'),
-            engine.onTicketChange('tkt-concurrent', {
-                externalId: '',
-                action: 'priority_change',
-                priority: TicketPriority.CRITICAL,
-            }, 'discord'),
+            engine.onTicketChange(
+                'tkt-concurrent',
+                {
+                    externalId: '',
+                    action: 'status_change',
+                    status: TicketStatus.RESOLVED,
+                },
+                'discord',
+            ),
+            engine.onTicketChange(
+                'tkt-concurrent',
+                {
+                    externalId: '',
+                    action: 'priority_change',
+                    priority: TicketPriority.CRITICAL,
+                },
+                'discord',
+            ),
         ]);
 
         // Both should succeed independently
@@ -1132,9 +1146,7 @@ describe('Integration: Concurrent sync events for the same ticket', () => {
         expect(jobsEnqueued).toHaveLength(4);
 
         // Verify all four jobs have distinct action+plugin combinations
-        const signatures = jobsEnqueued.map(
-            j => `${j.payload.action}-${j.payload.targetPlugin}`,
-        );
+        const signatures = jobsEnqueued.map((j) => `${j.payload.action}-${j.payload.targetPlugin}`);
         expect(signatures).toContain('status_change-linear');
         expect(signatures).toContain('status_change-github');
         expect(signatures).toContain('priority_change-linear');
@@ -1214,10 +1226,7 @@ describe('Integration: Ticket with no external/internal tracker set', () => {
 describe('Integration: Duplicate sync events', () => {
     it('echo guard prevents duplicate push for identical payload within echo window', async () => {
         const store = createSyncEventStore();
-        const echoGuard = new EchoGuard(
-            { prisma: { syncEvent: store } },
-            60_000,
-        );
+        const echoGuard = new EchoGuard({ prisma: { syncEvent: store } }, 60_000);
 
         const hash = EchoGuard.computeHash({
             entityId: 'tkt-1',
@@ -1226,14 +1235,15 @@ describe('Integration: Duplicate sync events', () => {
         });
 
         // First push succeeds and records the event
-        expect(await echoGuard.shouldSync('outpost', 'github', 'tkt-1', hash)).toBe(true);
+        expect(await echoGuard.shouldSync('github', 'tkt-1', hash)).toBe(true);
         await echoGuard.recordSync('outpost', 'github', 'tkt-1', 'comment', hash, 'success');
 
-        // Second push with same hash from github->outpost direction would be an echo
-        expect(await echoGuard.shouldSync('github', 'outpost', 'tkt-1', hash)).toBe(false);
+        // The same change pushed to github again is an echo of the first push
+        expect(await echoGuard.shouldSync('github', 'tkt-1', hash)).toBe(false);
 
-        // But a push from a different plugin is NOT an echo (it's an independent change)
-        expect(await echoGuard.shouldSync('gitlab', 'outpost', 'tkt-1', hash)).toBe(true);
+        // But the same change pushed to a different plugin is NOT an echo
+        // (it's an independent change)
+        expect(await echoGuard.shouldSync('gitlab', 'tkt-1', hash)).toBe(true);
     });
 });
 
@@ -1259,16 +1269,17 @@ describe('Integration: SyncEngine echo detection in onTicketChange', () => {
         engine.registerExternalTracker(makeExternalTracker('github'));
         engine.registerInternalTracker(makeInternalTracker('linear'));
 
-        // Pre-record a sync event: linear pushed status_change to github for tkt-1
-        // This means if github now tries to push back, it's an echo.
-        const hash = engine.computeHash('tkt-1', 'github', 'status_change', {
+        // Pre-record a sync event: outpost pushed status_change to github for
+        // tkt-1. A push is recorded with the plugin it was pushed TO as the
+        // target, so this is the row the guard has to find.
+        const hash = engine.computeHash('tkt-1', 'status_change', {
             status: TicketStatus.RESOLVED,
         });
 
         await store.create({
             data: {
-                sourcePlugin: 'github',
-                targetPlugin: 'linear',
+                sourcePlugin: 'outpost',
+                targetPlugin: 'github',
                 entityType: 'ticket',
                 entityId: 'tkt-1',
                 action: 'status_change',
@@ -1278,15 +1289,21 @@ describe('Integration: SyncEngine echo detection in onTicketChange', () => {
             },
         });
 
-        // Now linear tries to push the same change to github — should be detected as echo
-        const result = await engine.onTicketChange('tkt-1', {
-            externalId: 'ext-1',
-            action: 'status_change',
-            status: TicketStatus.RESOLVED,
-        }, 'linear');
+        // Now the same change comes back inbound and is fanned out to github
+        // — it is our own push coming back, so it must not be pushed again.
+        const result = await engine.onTicketChange(
+            'tkt-1',
+            {
+                externalId: 'ext-1',
+                action: 'status_change',
+                status: TicketStatus.RESOLVED,
+            },
+            'linear',
+            { inbound: true },
+        );
 
-        // github was the target, and a matching event exists from github->linear
-        // So the engine should skip github
+        // github was the target, and a matching record says it was already
+        // pushed there — so the engine skips github
         expect(result.pluginsNotified).toBe(0);
         expect(deps.createJob).not.toHaveBeenCalled();
     });
