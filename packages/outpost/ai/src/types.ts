@@ -251,8 +251,7 @@ export interface FormattedResponse {
     text: string;
     /**
      * The whole response as ONE string, for a sink that cannot render `details` as
-     * a separate disclosure — a durable `suggestedResponse`, a shadow record, a
-     * string stream.
+     * a separate disclosure — a shadow record, a string stream.
      *
      * Present only where `text` is NOT already the whole response: the web split,
      * where `text` is the summary pane and `details` the disclosure pane. Both
