@@ -8,12 +8,13 @@
 
 import { prisma } from '@copilotkit/outpost/db';
 import type { SyncEngine } from '@copilotkit/outpost/shared';
-import type { TicketStatus, TicketPriority } from '@copilotkit/outpost/shared';
+import { TicketPriority, type TicketStatus } from '@copilotkit/outpost/shared';
 import type {
     ExternalTracker,
     InternalTracker,
     TicketExternalLinkRef,
     TeamMemberRef,
+    PushSkip,
 } from '@copilotkit/outpost/shared';
 import type { TrackerSyncPayload, JobResult, JobHandlerContext } from '../types.js';
 
@@ -75,7 +76,7 @@ export function createTrackerSyncHandler(engine: SyncEngine) {
         const payloadHash = engine.computeHash(ticketId, targetPlugin, action, changeData);
         const isEcho = await engine.isEchoEvent(
             ticketId,
-            'outpost',  // We are pushing FROM outpost TO target
+            'outpost', // We are pushing FROM outpost TO target
             targetPlugin,
             payloadHash,
         );
@@ -90,9 +91,35 @@ export function createTrackerSyncHandler(engine: SyncEngine) {
         await context.reportProgress(50);
 
         try {
-            await executePush(plugin, engine, linkRef, action, changeData);
+            const skip = await executePush(plugin, engine, linkRef, action, changeData);
 
             await context.reportProgress(80);
+
+            if (skip) {
+                // A configuration gap is not a successful push. Keep it out of
+                // the retry/DLQ path, but make the durable audit trail honest.
+                await engine.recordSyncEvent(
+                    'outpost',
+                    targetPlugin,
+                    'ticket',
+                    ticketId,
+                    action,
+                    payloadHash,
+                    'skipped',
+                    skip.reason,
+                );
+
+                await context.reportProgress(100);
+
+                console.log(
+                    `[TrackerSync] Skipped ${action} for ticket ${ticketId} to ${targetPlugin}: ${skip.reason}`,
+                );
+
+                return {
+                    success: true,
+                    data: { ticketId, targetPlugin, action, skipped: true, reason: skip.reason },
+                };
+            }
 
             // Record success
             await engine.recordSyncEvent(
@@ -107,9 +134,7 @@ export function createTrackerSyncHandler(engine: SyncEngine) {
 
             await context.reportProgress(100);
 
-            console.log(
-                `[TrackerSync] Pushed ${action} for ticket ${ticketId} to ${targetPlugin}`,
-            );
+            console.log(`[TrackerSync] Pushed ${action} for ticket ${ticketId} to ${targetPlugin}`);
 
             return {
                 success: true,
@@ -151,42 +176,67 @@ async function executePush(
     link: TicketExternalLinkRef,
     action: string,
     changeData: Record<string, unknown>,
-): Promise<void> {
+): Promise<PushSkip | undefined> {
     switch (action) {
         case 'status_change': {
             const status = changeData.status as TicketStatus;
-            await plugin.pushStatusChange(link, status);
+            const result = await plugin.pushStatusChange(link, status);
+            if (result) return result;
             break;
         }
         case 'comment': {
             const comment = changeData.comment as string;
-            await plugin.pushComment(link, comment);
+            const result = await plugin.pushComment(link, comment);
+            if (result) return result;
             break;
         }
         case 'label_change': {
             const labels = changeData.labels as string[];
-            await plugin.pushLabels(link, labels);
+            const result = await plugin.pushLabels(link, labels);
+            if (result) return result;
             break;
         }
         case 'assignee_change': {
+            const member = changeData.member as TeamMemberRef | undefined;
+            if (!member) {
+                return { skipped: true, reason: 'No assignee member provided' };
+            }
             if (engine.isInternalTracker(plugin.name)) {
                 const internalPlugin = plugin as InternalTracker;
-                const member = changeData.member as TeamMemberRef | undefined;
-                if (member) {
-                    await internalPlugin.pushAssignee(link, member);
-                }
+                const result = await internalPlugin.pushAssignee(link, member);
+                if (result) return result;
+                break;
             }
-            break;
+            return {
+                skipped: true,
+                reason: `Cannot assign ticket on non-internal tracker "${plugin.name}"`,
+            };
         }
         case 'priority_change': {
+            const priority = changeData.priority as TicketPriority | undefined;
+            if (priority === undefined) {
+                return { skipped: true, reason: 'No priority provided' };
+            }
+            if (!Object.values(TicketPriority).includes(priority)) {
+                return {
+                    skipped: true,
+                    reason: `Unsupported priority "${String(priority)}"`,
+                };
+            }
             if (engine.isInternalTracker(plugin.name)) {
                 const internalPlugin = plugin as InternalTracker;
-                const priority = changeData.priority as TicketPriority;
-                await internalPlugin.pushPriority(link, priority);
+                const result = await internalPlugin.pushPriority(link, priority);
+                if (result) return result;
+                break;
             }
-            break;
+            return {
+                skipped: true,
+                reason: `Cannot set priority on non-internal tracker "${plugin.name}"`,
+            };
         }
         default:
             throw new Error(`Unknown sync action: ${action}`);
     }
+
+    return undefined;
 }

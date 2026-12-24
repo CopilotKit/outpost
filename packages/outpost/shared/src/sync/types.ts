@@ -95,6 +95,21 @@ export interface TeamMemberRef {
 // ─── Plugin Interfaces ─────────────────────────────────────────────────────
 
 /**
+ * Why a push intentionally made no external change.
+ * Returned by adapters for configuration gaps, not transient failures.
+ */
+export interface PushSkip {
+    skipped: true;
+    reason: string;
+}
+
+/**
+ * A completed push, or an intentional skip that must not be recorded as success.
+ * Adapters that predate this result may continue returning void for successful pushes.
+ */
+export type PushOutcome = void | PushSkip;
+
+/**
  * Base plugin interface for external trackers that support
  * bidirectional status/comment/label sync.
  *
@@ -109,14 +124,14 @@ export interface ExternalTracker {
     /** Parse an incoming webhook and return a normalized change, or null to skip. */
     onWebhookReceived(event: WebhookEvent): Promise<TicketChange | null>;
 
-    /** Push a status change to the external system. */
-    pushStatusChange(link: TicketExternalLinkRef, status: TicketStatus): Promise<void>;
+    /** Push a status change, or explain why it was skipped. */
+    pushStatusChange(link: TicketExternalLinkRef, status: TicketStatus): Promise<PushOutcome>;
 
     /** Push a comment to the external system. */
-    pushComment(link: TicketExternalLinkRef, message: string): Promise<void>;
+    pushComment(link: TicketExternalLinkRef, message: string): Promise<PushOutcome>;
 
     /** Push label changes to the external system. */
-    pushLabels(link: TicketExternalLinkRef, labels: string[]): Promise<void>;
+    pushLabels(link: TicketExternalLinkRef, labels: string[]): Promise<PushOutcome>;
 
     /** Map an external status string to an Outpost TicketStatus. */
     mapStatusToOutpost(externalStatus: string): TicketStatus;
@@ -142,11 +157,11 @@ export interface InternalTracker extends ExternalTracker {
         priority: TicketPriority;
     }): Promise<string>;
 
-    /** Push an assignee change to the external system. */
-    pushAssignee(link: TicketExternalLinkRef, member: TeamMemberRef): Promise<void>;
+    /** Push an assignee change, or explain why it was skipped. */
+    pushAssignee(link: TicketExternalLinkRef, member: TeamMemberRef): Promise<PushOutcome>;
 
-    /** Push a priority change to the external system. */
-    pushPriority(link: TicketExternalLinkRef, priority: TicketPriority): Promise<void>;
+    /** Push a priority change, or explain why it was skipped. */
+    pushPriority(link: TicketExternalLinkRef, priority: TicketPriority): Promise<PushOutcome>;
 
     /** Map an external priority string to an Outpost TicketPriority. */
     mapPriorityToOutpost(externalPriority: string): TicketPriority;

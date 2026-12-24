@@ -8,7 +8,7 @@
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
-export type SyncEventStatus = 'success' | 'failed' | 'conflict' | 'pending';
+export type SyncEventStatus = 'success' | 'failed' | 'conflict' | 'pending' | 'skipped';
 
 export interface SyncEvent {
     id: string;
@@ -17,7 +17,11 @@ export interface SyncEvent {
     ticketId: string;
     action: string;
     status: SyncEventStatus;
+    /** Why no external change was made, when status = 'skipped'. */
+    skipReason?: string;
     errorMessage?: string;
+    /** Error field returned by the API / persisted on the SyncEvent row. */
+    error?: string | null;
     /** Field in conflict, when status = 'conflict' */
     conflictField?: string;
     /** Value from source system */
@@ -91,11 +95,14 @@ const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toIS
 export const MOCK_SYNC_EVENTS: SyncEvent[] = [
     {
         id: 'se-1',
-        sourcePlugin: 'linear',
-        targetPlugin: 'outpost',
+        sourcePlugin: 'outpost',
+        targetPlugin: 'linear',
         ticketId: 'TK-101',
         action: 'status_change',
-        status: 'success',
+        status: 'skipped',
+        skipReason:
+            'No Linear state mapped for Outpost status "WAITING_ON_CUSTOMER". ' +
+            'Add a mapping on /sync/mappings so this status can sync.',
         createdAt: ago(2),
     },
     {
@@ -324,15 +331,11 @@ export function filterSyncEvents(filters: SyncEventFilters): SyncEvent[] {
         events = events.filter((e) => new Date(e.createdAt).getTime() <= end);
     }
 
-    return events.sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-    );
+    return events.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
 export function getUnresolvedConflicts(): SyncEvent[] {
-    return MOCK_SYNC_EVENTS.filter(
-        (e) => e.status === 'conflict' && !e.resolvedAt,
-    ).sort(
+    return MOCK_SYNC_EVENTS.filter((e) => e.status === 'conflict' && !e.resolvedAt).sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     );
 }

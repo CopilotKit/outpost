@@ -29,7 +29,7 @@ export interface EchoGuardDeps {
     };
 }
 
-export type SyncEventStatus = 'pending' | 'success' | 'failure' | 'conflict';
+export type SyncEventStatus = 'pending' | 'success' | 'failure' | 'conflict' | 'skipped';
 
 // ─── Default Config ───────────────────────────────────────────────────────
 
@@ -43,9 +43,9 @@ export class EchoGuard {
 
     constructor(deps: EchoGuardDeps, echoWindowMs?: number) {
         this.deps = deps;
-        this.echoWindowMs = echoWindowMs
-            ?? (parseInt(process.env.SYNC_ECHO_WINDOW_MS ?? '', 10)
-            || DEFAULT_ECHO_WINDOW_MS);
+        this.echoWindowMs =
+            echoWindowMs ??
+            (parseInt(process.env.SYNC_ECHO_WINDOW_MS ?? '', 10) || DEFAULT_ECHO_WINDOW_MS);
     }
 
     /**
@@ -73,6 +73,10 @@ export class EchoGuard {
                 targetPlugin: sourcePlugin,
                 payloadHash,
                 createdAt: { gte: cutoff },
+                // Failed and skipped pushes never reached the other system, so
+                // nothing can echo them back. Matching them here would swallow
+                // the real inbound change instead of only the bounce-back.
+                status: { notIn: ['failure', 'skipped'] },
             },
             orderBy: { createdAt: 'desc' },
         });

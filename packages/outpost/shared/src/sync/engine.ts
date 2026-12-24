@@ -16,6 +16,7 @@ import type {
     TicketChangeAction,
 } from './types.js';
 import { EchoGuard } from './echo-guard.js';
+import type { SyncEventStatus } from './echo-guard.js';
 
 // ─── Types for Dependencies ────────────────────────────────────────────────
 
@@ -33,19 +34,17 @@ export interface SyncEngineDeps {
             create: (args: { data: Record<string, unknown> }) => Promise<{ id: string }>;
         };
         ticketExternalLink: {
-            findMany: (args: {
-                where: Record<string, unknown>;
-            }) => Promise<Array<{
-                id: string;
-                ticketId: string;
-                plugin: string;
-                externalId: string;
-                externalUrl?: string | null;
-                metadata?: Record<string, unknown> | null;
-            }>>;
-            findUnique: (args: {
-                where: Record<string, unknown>;
-            }) => Promise<{
+            findMany: (args: { where: Record<string, unknown> }) => Promise<
+                Array<{
+                    id: string;
+                    ticketId: string;
+                    plugin: string;
+                    externalId: string;
+                    externalUrl?: string | null;
+                    metadata?: Record<string, unknown> | null;
+                }>
+            >;
+            findUnique: (args: { where: Record<string, unknown> }) => Promise<{
                 id: string;
                 ticketId: string;
                 plugin: string;
@@ -114,10 +113,7 @@ export class SyncEngine {
 
     /** Get all registered plugin names. */
     getPluginNames(): string[] {
-        return [
-            ...this.externalTrackers.keys(),
-            ...this.internalTrackers.keys(),
-        ];
+        return [...this.externalTrackers.keys(), ...this.internalTrackers.keys()];
     }
 
     /** Check if a plugin is an InternalTracker. */
@@ -205,20 +201,19 @@ export class SyncEngine {
      * 3. If the change maps to an existing ticket, update it and fan out
      * 4. Return the sync result
      */
-    async onWebhookReceived(
-        pluginName: string,
-        event: WebhookEvent,
-    ): Promise<SyncResult> {
+    async onWebhookReceived(pluginName: string, event: WebhookEvent): Promise<SyncResult> {
         const plugin = this.getPlugin(pluginName);
         if (!plugin) {
             return {
                 success: false,
                 pluginsNotified: 0,
-                errors: [{
-                    plugin: pluginName,
-                    action: 'webhook',
-                    error: `Plugin "${pluginName}" is not registered`,
-                }],
+                errors: [
+                    {
+                        plugin: pluginName,
+                        action: 'webhook',
+                        error: `Plugin "${pluginName}" is not registered`,
+                    },
+                ],
             };
         }
 
@@ -277,7 +272,7 @@ export class SyncEngine {
     }
 
     /**
-     * Record a SyncEvent after a push completes (success or failure).
+     * Record a SyncEvent after a push completes, is skipped, or fails.
      */
     async recordSyncEvent(
         sourcePlugin: string,
@@ -286,7 +281,7 @@ export class SyncEngine {
         entityId: string,
         action: string,
         payloadHash: string,
-        status: 'success' | 'failure',
+        status: SyncEventStatus,
         error?: string,
     ): Promise<void> {
         await this.echoGuard.recordSync(
