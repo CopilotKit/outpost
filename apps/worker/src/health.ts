@@ -415,6 +415,26 @@ export function buildHealthResponse(
         };
     }
 
+    // A timed-out handler keeps running after its slot is released. A few can
+    // overlap a retry, but once they fill the worker's entire concurrency ceiling
+    // the process is doing more work than its slots can account for. Say so
+    // instead of reporting a healthy worker while sockets and pool checkouts
+    // accumulate outside every active-job count.
+    if (
+        workerHealth.orphanedHandlerCount > 0 &&
+        workerHealth.orphanedHandlerCount >= workerHealth.maxConcurrency
+    ) {
+        return {
+            statusCode: 503,
+            body: {
+                ...workerHealth,
+                status: 'stalled',
+                ...configWarnings(warnings),
+                error: `${workerHealth.orphanedHandlerCount} handler(s) timed out but are still running — the worker is doing more work than its ${workerHealth.maxConcurrency} slot(s) can account for`,
+            },
+        };
+    }
+
     // Running, and every poll is throwing. Checked here with the overdue branch
     // because both answer the same question — the worker is up and doing no work
     // — and because every timing signal below looks perfect in this state: the

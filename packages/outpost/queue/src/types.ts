@@ -246,6 +246,8 @@ export interface WorkerHealthStatus {
     running: boolean;
     activeJobCount: number;
     activeJobsByType: Record<string, number>;
+    /** The global concurrency ceiling this worker enforces. */
+    maxConcurrency: number;
     /** When the most recent poll STARTED. Frozen for the duration of that poll. */
     lastPollTime: Date | null;
     /**
@@ -268,6 +270,12 @@ export interface WorkerHealthStatus {
      * machinery failed, not that the worker is slow.
      */
     overdueJobCount: number;
+    /**
+     * Handlers that outlived runWithTimeout and are still running after their
+     * slot was released. They are no longer active jobs, but they still consume
+     * real work and must stay visible until the handler settles.
+     */
+    orphanedHandlerCount: number;
     /** When a job last settled, whatever the outcome. Null before the first one. */
     lastJobSettledAt: Date | null;
     /**
