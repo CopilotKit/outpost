@@ -299,6 +299,12 @@ export interface PipelineResult {
     confidenceScore: number;
     /** Search results used as context */
     searchResults: SearchResult[];
+    /**
+     * True when the pipeline's direct docs or code retrieval failed, even if
+     * another source returned results. SupportAgent investigations signal their
+     * own failures by routing the response for human review.
+     */
+    retrievalDegraded: boolean;
     /** Token usage across generation and verification calls */
     tokenUsage: TokenUsage;
     /** End-to-end latency in milliseconds */

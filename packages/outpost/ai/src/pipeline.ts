@@ -149,6 +149,7 @@ export class AIPipeline {
         let generatedResponse: GeneratedResponse;
         let mustRoute = false;
         let investigationFailed = false;
+        let retrievalDegraded = false;
         const pipelineContext: PipelineContext = {
             question,
             source: options.source,
@@ -198,35 +199,55 @@ export class AIPipeline {
             }
         } else {
             const perTool = Math.ceil(config.pathfinder.defaultLimit / 2);
-            const [docsOutcome, codeOutcome] = await Promise.allSettled([
-                this.pathfinder.searchDocs({ query: question, limit: perTool }),
-                this.pathfinder.searchCode({ query: question, limit: perTool }),
-            ]);
-            for (const [label, outcome] of [
-                ['searchDocs', docsOutcome],
-                ['searchCode', codeOutcome],
-            ] as const) {
-                if (outcome.status === 'rejected') {
-                    console.error(
-                        `[Pipeline] ${label} failed: ${
-                            outcome.reason instanceof Error
-                                ? outcome.reason.message
-                                : String(outcome.reason)
-                        }`,
-                    );
-                }
+            const docsSearch =
+                typeof this.pathfinder.searchDocsWithStatus === 'function'
+                    ? this.pathfinder.searchDocsWithStatus({ query: question, limit: perTool })
+                    : this.pathfinder
+                          .searchDocs({ query: question, limit: perTool })
+                          .then((results) => ({ results, degraded: false }));
+            const codeSearch =
+                typeof this.pathfinder.searchCodeWithStatus === 'function'
+                    ? this.pathfinder.searchCodeWithStatus({ query: question, limit: perTool })
+                    : this.pathfinder
+                          .searchCode({ query: question, limit: perTool })
+                          .then((results) => ({ results, degraded: false }));
+            const [docsOutcome, codeOutcome] = await Promise.allSettled([docsSearch, codeSearch]);
+            if (docsOutcome.status === 'rejected') {
+                console.error(
+                    `[Pipeline] searchDocs failed: ${
+                        docsOutcome.reason instanceof Error
+                            ? docsOutcome.reason.message
+                            : String(docsOutcome.reason)
+                    }`,
+                );
             }
-            // Coerced rather than trusted. This class's contract is that it never
-            // crashes, and `Promise.allSettled` reports a non-promise or an
-            // `undefined` return as *fulfilled* — so a client that answers with
-            // anything other than an array would reach the merge and throw on
-            // `.length`, taking down the one code path that is supposed to always
-            // produce an answer. The old `try`/`catch` hid this; removing it made it
-            // reachable, which is a good reason to handle it rather than re-wrap.
-            const asResults = (outcome: PromiseSettledResult<SearchResult[]>): SearchResult[] =>
-                outcome.status === 'fulfilled' && Array.isArray(outcome.value) ? outcome.value : [];
-            const docs = asResults(docsOutcome);
-            const code = asResults(codeOutcome);
+            if (codeOutcome.status === 'rejected') {
+                console.error(
+                    `[Pipeline] searchCode failed: ${
+                        codeOutcome.reason instanceof Error
+                            ? codeOutcome.reason.message
+                            : String(codeOutcome.reason)
+                    }`,
+                );
+            }
+            // `Promise.allSettled` treats an undefined return as fulfilled, so
+            // injected clients can still hand us malformed values. Keep the
+            // generator path resilient while marking a malformed source degraded.
+            const docsStatus = docsOutcome.status === 'fulfilled' ? docsOutcome.value : undefined;
+            const docs = docsStatus && Array.isArray(docsStatus.results) ? docsStatus.results : [];
+            const docsUnavailable =
+                docsOutcome.status === 'rejected' ||
+                !docsStatus ||
+                !Array.isArray(docsStatus.results) ||
+                docsStatus.degraded !== false;
+            const codeStatus = codeOutcome.status === 'fulfilled' ? codeOutcome.value : undefined;
+            retrievalDegraded =
+                docsUnavailable ||
+                codeOutcome.status === 'rejected' ||
+                !codeStatus ||
+                !Array.isArray(codeStatus.results) ||
+                codeStatus.degraded !== false;
+            const code = codeStatus && Array.isArray(codeStatus.results) ? codeStatus.results : [];
 
             // Code leads, because the stated precedence is source first, docs second.
             // Interleaved rather than concatenated so neither source is buried: the
@@ -268,6 +289,8 @@ export class AIPipeline {
                           degraded: true,
                       };
                   });
+
+        const confidenceDegraded = confidenceAssessment.degraded || retrievalDegraded;
 
         // The new provider publishes only when the independent verifier is usable.
         mustRoute ||=
@@ -357,7 +380,7 @@ export class AIPipeline {
         // score that still classifies below HIGH so the response keeps a disclaimer. This
         // only ever LOWERS the score — a genuinely low degraded signal is left untouched and
         // still falls through to escalation.
-        if (confidenceAssessment.degraded && finalConfidenceScore >= AI_CONFIDENCE.HIGH_THRESHOLD) {
+        if (confidenceDegraded && finalConfidenceScore >= AI_CONFIDENCE.HIGH_THRESHOLD) {
             finalConfidenceScore = DEGRADED_CONFIDENCE_CAP;
         }
         const finalConfidence = classifyConfidence(finalConfidenceScore);
@@ -442,9 +465,13 @@ export class AIPipeline {
               ? 'The investigator routed the question without a usable reason'
               : !lint.publish || groundedness.suppress || groundedness.forcesEscalation
                 ? 'A draft check required review without a usable finding'
-                : confidenceAssessment.degraded
-                  ? 'Independent verification was unavailable or malformed'
-                  : 'Independent verification found insufficient support';
+                : confidenceAssessment.degraded && retrievalDegraded
+                  ? 'Retrieval and independent verification were unavailable'
+                  : retrievalDegraded
+                    ? 'Retrieval was unavailable'
+                    : confidenceAssessment.degraded
+                      ? 'Independent verification was unavailable or malformed'
+                      : 'Independent verification found insufficient support';
         const handoffReason =
             suppressed || groundedness.forcesEscalation
                 ? storableReason([...deterministicReasons, generatedResponse.reasoning], 2000) ||
@@ -459,6 +486,7 @@ export class AIPipeline {
             confidenceLevel: finalConfidence,
             confidenceScore: finalConfidenceScore,
             searchResults,
+            retrievalDegraded,
             tokenUsage: totalTokenUsage,
             latencyMs,
             groundedness,

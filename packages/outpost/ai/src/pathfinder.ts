@@ -104,6 +104,12 @@ function isCodeSearchTool(tool: SearchTool): boolean {
  *
  * Falls back to a plain-text docs search when MCP is unavailable.
  */
+export interface PathfinderSearchOutcome {
+    results: SearchResult[];
+    /** True when the tool call failed, distinct from a successful search with no hits. */
+    degraded: boolean;
+}
+
 export class PathfinderClient {
     private readonly endpoint: string;
     private sessionId: string | null = null;
@@ -516,14 +522,16 @@ export class PathfinderClient {
      * Kept private with named wrappers rather than exposed as a tool-name
      * parameter, so a caller cannot invent a name that fails at the wire.
      *
-     * That is a narrow guarantee, and worth not overstating: `SearchTool` is a
-     * compile-time union and cannot know what the server actually exposes. A
-     * server-side rename of `search-code` still produces a JSON-RPC error, one
-     * `console.error`, and `[]` — indistinguishable from "no code matched" for as
-     * long as nobody reads the logs. Making that checkable needs a `tools/list`
-     * probe at startup; tracked in #244.
+     * `SearchTool` is a compile-time union and cannot know what the server
+     * actually exposes. A server-side rename of `search-code` still produces a
+     * JSON-RPC error. The status-bearing result preserves that failure separately
+     * from a successful search with no matches; the array-only wrappers retain
+     * their historical empty-array fallback for existing callers.
      */
-    private async search(tool: SearchTool, query: PathfinderQuery): Promise<SearchResult[]> {
+    private async searchWithStatus(
+        tool: SearchTool,
+        query: PathfinderQuery,
+    ): Promise<PathfinderSearchOutcome> {
         try {
             const result = await this.callTool(tool, {
                 query: capQuery(query.query, config.pathfinder.maxQueryChars),
@@ -531,13 +539,25 @@ export class PathfinderClient {
                 min_score: query.minScore ?? config.pathfinder.defaultMinScore,
                 ...(query.version ? { version: query.version } : {}),
             });
-            return this.parseSearchResults(result);
+            if (
+                !result ||
+                typeof result !== 'object' ||
+                !Array.isArray((result as { content?: unknown }).content) ||
+                ('isError' in result && result.isError)
+            ) {
+                throw new Error(`Pathfinder ${tool} returned an invalid tool result`);
+            }
+            return { results: this.parseSearchResults(result), degraded: false };
         } catch (error) {
             console.error(
                 `[Pathfinder] ${tool} failed: ${error instanceof Error ? error.message : String(error)}`,
             );
-            return [];
+            return { results: [], degraded: true };
         }
+    }
+
+    private async search(tool: SearchTool, query: PathfinderQuery): Promise<SearchResult[]> {
+        return (await this.searchWithStatus(tool, query)).results;
     }
 
     /**
@@ -554,6 +574,11 @@ export class PathfinderClient {
         return this.search('search-code', query);
     }
 
+    /** Search code and preserve whether an empty result came from a tool failure. */
+    async searchCodeWithStatus(query: PathfinderQuery): Promise<PathfinderSearchOutcome> {
+        return this.searchWithStatus('search-code', query);
+    }
+
     /** Search AG-UI's source. Same reasoning as `searchCode`, other repo. */
     async searchAgUiCode(query: PathfinderQuery): Promise<SearchResult[]> {
         return this.search('search-ag-ui-code', query);
@@ -562,6 +587,13 @@ export class PathfinderClient {
     /** Search AG-UI's docs. */
     async searchAgUiDocs(query: PathfinderQuery): Promise<SearchResult[]> {
         return this.search('search-ag-ui-docs', query);
+    }
+
+    /** Search documentation while preserving whether MCP had to fall back. */
+    async searchDocsWithStatus(query: PathfinderQuery): Promise<PathfinderSearchOutcome> {
+        const outcome = await this.searchWithStatus('search-docs', query);
+        if (!outcome.degraded) return outcome;
+        return { results: await this.fallbackSearch(query.query), degraded: true };
     }
 
     /**

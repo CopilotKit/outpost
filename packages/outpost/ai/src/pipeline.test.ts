@@ -56,7 +56,21 @@ function createPipeline(supportAgent?: Pick<SupportAgent, 'investigate'>) {
         supportAgent,
         pathfinder: {
             searchDocs: mockSearchDocs,
+            searchDocsWithStatus: async (...args: unknown[]) => {
+                try {
+                    return { results: await mockSearchDocs(...args), degraded: false };
+                } catch {
+                    return { results: [], degraded: true };
+                }
+            },
             searchCode: mockSearchCode,
+            searchCodeWithStatus: async (...args: unknown[]) => {
+                try {
+                    return { results: await mockSearchCode(...args), degraded: false };
+                } catch {
+                    return { results: [], degraded: true };
+                }
+            },
             searchAgUiDocs: vi.fn(),
             searchAgUiCode: vi.fn(),
             exploreDocs: vi.fn(),
@@ -196,10 +210,13 @@ describe('AIPipeline', () => {
             mockSearchDocs.mockResolvedValue([docHit('a')]);
             mockSearchCode.mockResolvedValue([]);
 
-            await createPipeline().generateSupportResponse('q', { source: undefined } as never);
+            const result = await createPipeline().generateSupportResponse('q', {
+                source: undefined,
+            } as never);
 
             const sources = mockGenerate.mock.calls[0][1] as SearchResult[];
             expect(sources.map((s) => s.title)).toEqual(['a']);
+            expect(result.retrievalDegraded).toBe(false);
         });
 
         // The first version of this used Promise.all, which rejects on the first
@@ -210,20 +227,27 @@ describe('AIPipeline', () => {
             mockSearchDocs.mockResolvedValue([docHit('a')]);
             mockSearchCode.mockRejectedValue(new Error('code index unavailable'));
 
-            await createPipeline().generateSupportResponse('q', { source: undefined } as never);
+            const result = await createPipeline().generateSupportResponse('q', {
+                source: undefined,
+            } as never);
 
             const sources = mockGenerate.mock.calls[0][1] as SearchResult[];
             expect(sources.map((s) => s.title)).toEqual(['a']);
+            expect(result.retrievalDegraded).toBe(true);
+            expect(result.confidenceLevel).not.toBe(ConfidenceLevel.HIGH);
         });
 
         it('keeps the code results when the docs search rejects', async () => {
             mockSearchDocs.mockRejectedValue(new Error('docs index unavailable'));
             mockSearchCode.mockResolvedValue([codeHit('p/a.ts')]);
 
-            await createPipeline().generateSupportResponse('q', { source: undefined } as never);
+            const result = await createPipeline().generateSupportResponse('q', {
+                source: undefined,
+            } as never);
 
             const sources = mockGenerate.mock.calls[0][1] as SearchResult[];
             expect(sources.map((s) => s.title)).toEqual(['p/a.ts']);
+            expect(result.retrievalDegraded).toBe(true);
         });
 
         it('answers with no sources only when both reject', async () => {
@@ -1490,6 +1514,7 @@ describe('AIPipeline confidence calibration', () => {
         vi.resetAllMocks();
         pipeline = createPipeline();
         mockSearchDocs.mockResolvedValue(sampleSearchResults);
+        mockSearchCode.mockResolvedValue([]);
         mockGenerate.mockResolvedValue(sampleGeneratedResponse); // generator score 0.85
         mockScore.mockResolvedValue({
             ...sampleConfidence,
