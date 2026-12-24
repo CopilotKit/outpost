@@ -55,17 +55,16 @@ RUN npm install --prefix /opt/prisma --no-save prisma@6.19.3
 
 USER outpost
 ENV NODE_ENV=production
-ENV HEALTH_PORT=3005
 EXPOSE 3005
 
 # start-period covers the whole pre-listen window, which is now two full prisma CLI
 # invocations (migrate deploy, then the drift check) before anything binds /health.
 # At the old 10s an orchestrator honouring this status could restart the container
 # mid-migration — manufacturing the failed-migration (P3009) state start.sh exists to
-# diagnose. The URL follows the same PORT-over-HEALTH_PORT precedence as src/index.ts
-# rather than hardcoding 3005, and uses 127.0.0.1 because `localhost` can resolve to
-# ::1 in-container and be refused (see apps/web/Dockerfile).
+# diagnose. The URL follows the same HEALTH_PORT-over-PORT precedence as
+# src/index.ts rather than hardcoding 3005, and uses 127.0.0.1 because `localhost`
+# can resolve to ::1 in-container and be refused (see apps/web/Dockerfile).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
-    CMD wget -qO- "http://127.0.0.1:${PORT:-${HEALTH_PORT:-3003}}/health" || exit 1
+    CMD wget -qO- "http://127.0.0.1:${HEALTH_PORT:-${PORT:-3005}}/health" || exit 1
 
 CMD ["./apps/worker/start.sh"]

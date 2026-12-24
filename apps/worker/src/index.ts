@@ -115,8 +115,8 @@ if (portWarning) {
     configWarningList.push(portWarning);
 }
 
-// An explicitly-set but unusable PORT is fatal rather than defaulted. The
-// container healthcheck probes ${PORT:-${HEALTH_PORT:-3003}} and shell :-
+// An explicitly-set but unusable health port is fatal rather than defaulted. The
+// container healthcheck probes ${HEALTH_PORT:-${PORT:-3005}} and shell :-
 // substitutes only for unset or EMPTY, so serving on the fallback would leave
 // the probe asking for a port nothing listens on — a container that dies in
 // ~90s while /health answered 200 the whole way. That is the opaque failure this
@@ -126,7 +126,7 @@ if (portFatal) {
     console.error(
         `[Worker] FATAL: refusing to start on a fallback port. ${portWarning} — ` +
             `the container healthcheck probes the value as given, so nothing would ever reach /health. ` +
-            `Fix PORT/HEALTH_PORT, or unset it to accept the default.`,
+            `Fix HEALTH_PORT/PORT, or unset it to accept the default.`,
     );
     process.exit(1);
 }
@@ -182,7 +182,7 @@ const healthServer = http.createServer((req, res) => {
 healthServer.on('error', (error: NodeJS.ErrnoException) => {
     console.error(
         `[Worker] FATAL: could not bind the health server to port ${port} (${error.code ?? 'unknown'}, from ${portSource}). ` +
-            `Nothing can report this process's state without it. Check PORT/HEALTH_PORT and whether another process holds the port.`,
+            `Nothing can report this process's state without it. Check HEALTH_PORT/PORT and whether another process holds the port.`,
         error,
     );
     process.exit(1);
