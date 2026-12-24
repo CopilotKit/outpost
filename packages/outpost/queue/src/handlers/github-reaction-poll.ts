@@ -13,6 +13,12 @@
  * poll needs one GitHub round trip per pending message, and that list only
  * grows. At 256 messages the serial loop overran the 30s job timeout on every
  * attempt, and the job was dead-lettered after each scheduled run.
+ *
+ * Polling is also bounded to recent AI messages. A message that stays at
+ * `feedback: null` would otherwise be re-polled every 24 hours forever; a
+ * reporter who reacts after GITHUB_REACTION_POLL_MAX_AGE_DAYS is an accepted
+ * miss. The cutoff is row `createdAt`, not actual GitHub post time, so a
+ * delayed post that succeeds across the boundary may also be missed.
  */
 
 import { prisma } from '@copilotkit/outpost/db';
@@ -32,6 +38,13 @@ import type { GithubReactionPollPayload, JobResult, JobHandlerContext } from '..
  * about 1,000 messages inside the 30s job timeout.
  */
 export const GITHUB_REACTION_POLL_CONCURRENCY = 8;
+
+/**
+ * Maximum age of a message whose reactions the poll will still check. Use an
+ * exact 24-hour multiple rather than calendar-day arithmetic so the window is
+ * stable across local time zones and DST changes.
+ */
+export const GITHUB_REACTION_POLL_MAX_AGE_DAYS = 30;
 
 /**
  * Terminal `feedback` value for a message whose GitHub comment no longer exists.
@@ -56,11 +69,15 @@ export async function handleGithubReactionPoll(
 ): Promise<JobResult> {
     await context.reportProgress(10);
 
+    const reactionWindowStart = new Date(
+        Date.now() - GITHUB_REACTION_POLL_MAX_AGE_DAYS * 24 * 60 * 60 * 1000,
+    );
     const pendingMessages = await prisma.message.findMany({
         where: {
             isAiGenerated: true,
             feedback: null,
             externalCommentId: { not: null },
+            createdAt: { gte: reactionWindowStart },
             ticket: {
                 // GITHUB_DISCUSSION excluded: discussion comments are created via GraphQL
                 // and their externalCommentId is a GraphQL node_id, not a numeric REST
