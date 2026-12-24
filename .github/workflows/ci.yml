@@ -435,6 +435,31 @@ jobs:
                           echo "  $f: $passed/$total passed"
                       fi
                   done
+                  queue_files=(packages/outpost/queue/src/__tests__/*-db.test.ts)
+                  if [ "${#queue_files[@]}" -eq 0 ]; then
+                      echo "FATAL: no queue database tests found."
+                      exit 1
+                  fi
+                  rm -f "$report"
+                  pnpm exec turbo run test --filter=@copilotkit/outpost --force -- \
+                      --reporter=default --reporter=json --outputFile.json="$report" \
+                      "${queue_files[@]#packages/outpost/}"
+                  if [ ! -s "$report" ]; then
+                      echo "FATAL: vitest wrote no queue JSON report to $report."
+                      exit 1
+                  fi
+                  for f in "${queue_files[@]}"; do
+                      counts=$(jq -r --arg f "/$f" \
+                          '[.testResults[] | select(.name | endswith($f)) | .assertionResults[].status]
+                           | "\(length) \(map(select(. == "passed")) | length)"' "$report")
+                      read -r total passed <<<"$counts"
+                      if [ "$total" -eq 0 ] || [ "$passed" -ne "$total" ]; then
+                          echo "FATAL: $f: $passed of $total tests passed."
+                          failed=1
+                      else
+                          echo "  $f: $passed/$total passed"
+                      fi
+                  done
                   if [ "$failed" -ne 0 ]; then
                       echo "The real-Postgres tests did not run. Check turbo.json's test.env list."
                       exit 1
