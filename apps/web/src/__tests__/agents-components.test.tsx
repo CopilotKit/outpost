@@ -48,12 +48,7 @@ describe('AgentStatusBadge', () => {
 describe('AgentActions', () => {
     it('renders run, edit, and delete buttons', () => {
         render(
-            <AgentActions
-                agentId="agent-1"
-                onRun={vi.fn()}
-                onEdit={vi.fn()}
-                onDelete={vi.fn()}
-            />,
+            <AgentActions agentId="agent-1" onRun={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} />,
         );
         expect(screen.getByTestId('agent-run-btn')).toBeTruthy();
         expect(screen.getByTestId('agent-edit-btn')).toBeTruthy();
@@ -68,21 +63,33 @@ describe('AgentActions', () => {
                 onRun={onRun}
                 onEdit={vi.fn()}
                 onDelete={vi.fn()}
+                runsAvailable
             />,
         );
-        fireEvent.click(screen.getByTestId('agent-run-btn'));
+        const runButton = screen.getByTestId('agent-run-btn');
+        expect(runButton).not.toBeDisabled();
+        fireEvent.click(runButton);
         expect(onRun).toHaveBeenCalledWith('agent-1');
+    });
+
+    it('disables the run button when runs are unavailable', () => {
+        const onRun = vi.fn();
+        render(
+            <AgentActions agentId="agent-1" onRun={onRun} onEdit={vi.fn()} onDelete={vi.fn()} />,
+        );
+        const runButton = screen.getByTestId('agent-run-btn');
+        expect(runButton).toBeDisabled();
+        // A disabled button shows no tooltip of its own, so the wrapper carries
+        // the reason.
+        expect(screen.getByTitle('Manual runs are not available yet')).toBeTruthy();
+        fireEvent.click(runButton);
+        expect(onRun).not.toHaveBeenCalled();
     });
 
     it('calls onEdit with agent ID when edit button clicked', () => {
         const onEdit = vi.fn();
         render(
-            <AgentActions
-                agentId="agent-1"
-                onRun={vi.fn()}
-                onEdit={onEdit}
-                onDelete={vi.fn()}
-            />,
+            <AgentActions agentId="agent-1" onRun={vi.fn()} onEdit={onEdit} onDelete={vi.fn()} />,
         );
         fireEvent.click(screen.getByTestId('agent-edit-btn'));
         expect(onEdit).toHaveBeenCalledWith('agent-1');
@@ -91,12 +98,7 @@ describe('AgentActions', () => {
     it('calls onDelete with agent ID when delete button clicked', () => {
         const onDelete = vi.fn();
         render(
-            <AgentActions
-                agentId="agent-1"
-                onRun={vi.fn()}
-                onEdit={vi.fn()}
-                onDelete={onDelete}
-            />,
+            <AgentActions agentId="agent-1" onRun={vi.fn()} onEdit={vi.fn()} onDelete={onDelete} />,
         );
         fireEvent.click(screen.getByTestId('agent-delete-btn'));
         expect(onDelete).toHaveBeenCalledWith('agent-1');
@@ -144,6 +146,20 @@ describe('AgentTable', () => {
         };
         render(<AgentTable {...defaultProps} agents={[neverRunAgent]} />);
         expect(screen.getByText('Never')).toBeTruthy();
+    });
+
+    it('disables the run button unless runs are available', () => {
+        render(<AgentTable {...defaultProps} />);
+        for (const button of screen.getAllByTestId('agent-run-btn')) {
+            expect(button).toBeDisabled();
+        }
+    });
+
+    it('enables the run button when runs are available', () => {
+        render(<AgentTable {...defaultProps} runsAvailable />);
+        for (const button of screen.getAllByTestId('agent-run-btn')) {
+            expect(button).not.toBeDisabled();
+        }
     });
 });
 

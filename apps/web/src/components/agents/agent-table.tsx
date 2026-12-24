@@ -20,6 +20,8 @@ interface AgentTableProps {
     onRun: (id: string) => void;
     onEdit: (id: string) => void;
     onDelete: (id: string) => void;
+    /** Manual runs are not available yet, so the run button is disabled. */
+    runsAvailable?: boolean;
 }
 
 function formatLastRun(lastRun: string | null): string {
@@ -33,10 +35,19 @@ function formatLastRun(lastRun: string | null): string {
     });
 }
 
-export function AgentTable({ agents, onRun, onEdit, onDelete }: AgentTableProps) {
+export function AgentTable({
+    agents,
+    onRun,
+    onEdit,
+    onDelete,
+    runsAvailable = false,
+}: AgentTableProps) {
     if (agents.length === 0) {
         return (
-            <div className="flex items-center justify-center py-12 text-sm text-muted-foreground" data-testid="agent-table-empty">
+            <div
+                className="flex items-center justify-center py-12 text-sm text-muted-foreground"
+                data-testid="agent-table-empty"
+            >
                 No agents configured. Create an agent to automate support tasks.
             </div>
         );
@@ -61,9 +72,7 @@ export function AgentTable({ agents, onRun, onEdit, onDelete }: AgentTableProps)
                             className="border-b border-border/50 hover:bg-accent/50 transition-colors"
                             data-testid="agent-row"
                         >
-                            <td className="px-4 py-3 font-medium text-foreground">
-                                {agent.name}
-                            </td>
+                            <td className="px-4 py-3 font-medium text-foreground">{agent.name}</td>
                             <td className="px-4 py-3 text-muted-foreground max-w-[300px] truncate">
                                 {agent.description || '--'}
                             </td>
@@ -79,6 +88,7 @@ export function AgentTable({ agents, onRun, onEdit, onDelete }: AgentTableProps)
                                     onRun={onRun}
                                     onEdit={onEdit}
                                     onDelete={onDelete}
+                                    runsAvailable={runsAvailable}
                                 />
                             </td>
                         </tr>
