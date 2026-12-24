@@ -630,6 +630,26 @@ describe('Worker', () => {
         );
     });
 
+    it('claims only registered job types on the default batch path', async () => {
+        worker.on(JobType.AI_RESPONSE, async () => ({ success: true }));
+
+        worker.start();
+        await vi.advanceTimersByTimeAsync(0);
+
+        const claim = mockPrisma.$queryRaw.mock.calls[0];
+        expect(claim[0].join(' ')).toContain('AND type = ANY(');
+        expect(claim.slice(1)).toContainEqual([JobType.AI_RESPONSE]);
+    });
+
+    it('claims nothing when no job types are registered', async () => {
+        worker.start();
+        await vi.advanceTimersByTimeAsync(0);
+
+        const claim = mockPrisma.$queryRaw.mock.calls[0];
+        expect(claim[0].join(' ')).toContain('AND type = ANY(');
+        expect(claim.slice(1)).toContainEqual([]);
+    });
+
     it('respects concurrency limits', async () => {
         // Worker has maxConcurrency: 2
         let concurrentCount = 0;
