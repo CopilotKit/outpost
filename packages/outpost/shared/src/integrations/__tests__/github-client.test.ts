@@ -26,6 +26,64 @@ describe('listCommentReactions', () => {
             repo: 'repo',
             comment_id: 12345,
             per_page: 100,
+            page: 1,
+        });
+    });
+
+    it('follows pagination when the reporter reacted after the first 100 reactions', async () => {
+        const firstPage = Array.from({ length: 100 }, (_, index) => ({
+            content: '+1',
+            user: { login: `user-${index}` },
+        }));
+        const listForIssueComment = vi
+            .fn()
+            .mockResolvedValueOnce({ data: firstPage })
+            .mockResolvedValueOnce({
+                data: [{ content: '-1', user: { login: 'reporter-user' } }],
+            });
+        const mockClient = { reactions: { listForIssueComment } };
+
+        const result = await listCommentReactions(mockClient as never, 'owner', 'repo', 12345);
+
+        expect(result).toHaveLength(101);
+        expect(result.at(-1)).toEqual({ content: '-1', login: 'reporter-user' });
+        expect(listForIssueComment).toHaveBeenNthCalledWith(1, {
+            owner: 'owner',
+            repo: 'repo',
+            comment_id: 12345,
+            per_page: 100,
+            page: 1,
+        });
+        expect(listForIssueComment).toHaveBeenNthCalledWith(2, {
+            owner: 'owner',
+            repo: 'repo',
+            comment_id: 12345,
+            per_page: 100,
+            page: 2,
+        });
+    });
+
+    it('requests another page when the previous page has exactly 100 reactions', async () => {
+        const firstPage = Array.from({ length: 100 }, (_, index) => ({
+            content: '+1',
+            user: { login: `user-${index}` },
+        }));
+        const listForIssueComment = vi
+            .fn()
+            .mockResolvedValueOnce({ data: firstPage })
+            .mockResolvedValueOnce({ data: [] });
+        const mockClient = { reactions: { listForIssueComment } };
+
+        const result = await listCommentReactions(mockClient as never, 'owner', 'repo', 12345);
+
+        expect(result).toHaveLength(100);
+        expect(listForIssueComment).toHaveBeenCalledTimes(2);
+        expect(listForIssueComment).toHaveBeenNthCalledWith(2, {
+            owner: 'owner',
+            repo: 'repo',
+            comment_id: 12345,
+            per_page: 100,
+            page: 2,
         });
     });
 });
