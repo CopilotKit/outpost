@@ -45,5 +45,7 @@ export async function isTeamMember(discordUserId: string): Promise<boolean> {
         where: { email: user.email },
     });
 
-    return member !== null;
+    // Only an active member counts: a disabled member keeps their Discord link
+    // and email, and an invited one has not accepted yet — neither may act.
+    return member?.status === 'ACTIVE';
 }
