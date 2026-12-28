@@ -27,7 +27,7 @@ export async function POST(request: Request) {
 
     try {
         // Limit and validate before bcrypt, so junk cannot buy ~250 ms of CPU each.
-        const limit = await hit(`pwreset:confirm:ip:${clientIp(request)}`, 20, 15 * 60);
+        const limit = await hit(`pwreset:confirm:ip:${await clientIp(request)}`, 20, 15 * 60);
         if (!limit.allowed) {
             console.warn('[PASSWORD_RESET] rate-limited scope=confirm');
             return tooManyRequests();

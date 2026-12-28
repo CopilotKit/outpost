@@ -211,9 +211,53 @@ describe('template persistence and preview (outpost#226)', () => {
             expect(mockOverrideUpsert).not.toHaveBeenCalled();
         });
 
+        it('requires the accept link in invitation templates', async () => {
+            const res = await putTemplate(
+                jsonRequest({ subject: 'Invitation', body: 'You are invited' }),
+                routeParams('invite'),
+            );
+
+            expect(res.status).toBe(400);
+            expect((await res.json()).error).toMatch(/accept link.*required/i);
+            expect(mockOverrideUpsert).not.toHaveBeenCalled();
+        });
+
+        it('accepts an invitation template containing the accept link', async () => {
+            const res = await putTemplate(
+                jsonRequest({ subject: 'Invitation', body: 'Accept: {{invite.url}}' }),
+                routeParams('invite'),
+            );
+
+            expect(res.status).toBe(200);
+            expect(mockOverrideUpsert).toHaveBeenCalledTimes(1);
+        });
+
+        it('accepts the spaced spelling of the accept link', async () => {
+            // `interpolate` trims whitespace inside the braces, so this body
+            // renders a working link — rejecting it on save would 400 a
+            // template that is actually fine.
+            const res = await putTemplate(
+                jsonRequest({ subject: 'Invitation', body: 'Accept: {{ invite.url }}' }),
+                routeParams('invite'),
+            );
+
+            expect(res.status).toBe(200);
+            expect(mockOverrideUpsert).toHaveBeenCalledTimes(1);
+        });
+
         it('rejects an oversized body', async () => {
             const res = await putTemplate(
                 jsonRequest({ subject: 's', body: 'x'.repeat(100_001) }),
+                routeParams(REAL_SLUG),
+            );
+
+            expect(res.status).toBe(400);
+            expect(mockOverrideUpsert).not.toHaveBeenCalled();
+        });
+
+        it('rejects control characters in the subject', async () => {
+            const res = await putTemplate(
+                jsonRequest({ subject: 'Hi\r\nBcc: attacker@example.com', body: 'b' }),
                 routeParams(REAL_SLUG),
             );
 
@@ -488,6 +532,24 @@ describe('template persistence and preview (outpost#226)', () => {
             expect(data.subject).toBe('Hi Jane Smith');
             expect(data.html).toContain('Jane Smith');
             expect(data.html).not.toContain('{{member.name}}');
+        });
+
+        it('previews invite templates with the context invitation emails receive', async () => {
+            const res = await previewTemplate(
+                jsonRequest({
+                    draft: {
+                        subject: 'Invite expires in {{invite.expiresIn}}',
+                        body: 'app={{app.url}} ticket={{ticket.displayId}} expires={{invite.expiresIn}}',
+                    },
+                }),
+                routeParams('invite'),
+            );
+            const data = await res.json();
+
+            expect(data.subject).toBe('Invite expires in 1 hour');
+            expect(data.html).toContain('app= ticket= expires=1 hour');
+            expect(data.html).not.toContain('app.outpost.dev');
+            expect(data.html).not.toContain('TKT-0042');
         });
     });
 });

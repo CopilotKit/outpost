@@ -2,22 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireSession, requireAdmin } from '@/lib/require-admin';
 import { prisma } from '@copilotkit/outpost/db';
 import { isKnownTemplateSlug, loadTemplate } from '@copilotkit/outpost/shared/server';
+import { findTemplateOverride, hasInviteUrl } from '@/lib/template-override';
 
 /** Bounds on stored template content. The subject becomes an email header downstream. */
 const SUBJECT_MAX = 500;
 const BODY_MAX = 100_000;
-
-/**
- * Look up a stored override for a slug.
- *
- * Passed into `loadTemplate` so the shared loader stays free of a Prisma
- * dependency — it takes the lookup as an argument.
- */
-async function findOverride(slug: string): Promise<{ subject: string; body: string } | null> {
-    const override = await prisma.templateOverride.findUnique({ where: { slug } });
-    if (!override) return null;
-    return { subject: override.subject, body: override.body };
-}
 
 /**
  * GET /api/templates/[slug]
@@ -43,7 +32,7 @@ export async function GET(
         return NextResponse.json({ error: 'Template not found' }, { status: 404 });
     }
 
-    const loaded = await loadTemplate(slug, findOverride);
+    const loaded = await loadTemplate(slug, findTemplateOverride);
 
     if (!loaded) {
         return NextResponse.json({ error: 'Template not found' }, { status: 404 });
@@ -93,6 +82,15 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
         );
     }
 
+    // The subject becomes an email header downstream; control characters can
+    // split it into extra headers at the provider.
+    if (/[\x00-\x1f\x7f]/.test(subject)) {
+        return NextResponse.json(
+            { error: 'subject must not contain control characters' },
+            { status: 400 },
+        );
+    }
+
     // Both columns are unbounded in the schema, and the subject becomes an email header
     // downstream, so the bound belongs here.
     if (subject.length > SUBJECT_MAX || templateBody.length > BODY_MAX) {
@@ -113,6 +111,16 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     // spelled, and a slug that passes here is already known to exist.
     if (!isKnownTemplateSlug(slug)) {
         return NextResponse.json({ error: 'Template not found' }, { status: 404 });
+    }
+
+    // The renderer trims whitespace inside the braces, so `{{ invite.url }}`
+    // produces a working link — the check has to accept every spelling
+    // `interpolate` does, which is what hasInviteUrl shares with the send path.
+    if (slug === 'invite' && !hasInviteUrl(templateBody)) {
+        return NextResponse.json(
+            { error: 'The invitation accept link {{invite.url}} is required in the body' },
+            { status: 400 },
+        );
     }
 
     // Falls back to the member id: the session callback always sets one, so an absent

@@ -181,13 +181,8 @@ describe('the editor reports what the server actually said (outpost#226)', () =>
     });
 });
 
-// A save writes the override and every read surface honours it, but outgoing email
-// does not — `sendEmail` consults an override only when handed a `dbLookup`, and
-// neither invite call site passes one, so the invitee gets the on-disk copy.
-// "Template saved successfully" was true about the row and false about the thing
-// the author cared about. These pin the honest copy, because the dishonest version
-// is the shorter and more natural string to write.
-describe('the editor does not claim more than a save delivers (outpost#226)', () => {
+// Invitation delivery uses overrides; other templates remain preview-only.
+describe('the editor describes which saved templates are used', () => {
     beforeEach(() => {
         mockApiFetch.mockReset();
     });
@@ -208,6 +203,26 @@ describe('the editor does not claim more than a save delivers (outpost#226)', ()
         expect(banner).toBeTruthy();
         // The bare claim must not be what the author reads.
         expect(screen.queryByText('Template saved successfully')).toBeNull();
+    });
+
+    it('marks a saved invitation as active and says it will be used', async () => {
+        const invite = {
+            ...TEMPLATE_LIST[0],
+            slug: 'invite',
+            name: 'Invitation',
+            isOverride: true,
+        };
+        mockApiFetch.mockImplementation(async (url: string) => {
+            if (url === '/api/templates') return jsonOk([invite]);
+            return jsonOk({ ...TEMPLATE_DETAIL, slug: 'invite', name: 'Invitation' });
+        });
+        render(<TemplatesPage />);
+        fireEvent.click(await screen.findByRole('button', { name: /invitation/i }));
+        expect(await screen.findByText('Custom')).toBeTruthy();
+        fireEvent.click(await screen.findByRole('button', { name: /save/i }));
+        expect(
+            await screen.findByText('Saved. New invitation emails will use this template.'),
+        ).toBeTruthy();
     });
 
     it('marks an overridden template as preview-only in the list', async () => {

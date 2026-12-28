@@ -106,6 +106,7 @@ Copy `.env.example` and fill in all values. Key groups:
 - **Teams**: `TEAMS_APP_ID`, `TEAMS_APP_PASSWORD`, `TEAMS_TENANT_ID` (optional, blank for multi-tenant), `MONITORED_CHANNEL_IDS`
 - **Linear sync**: `LINEAR_API_KEY`, `LINEAR_WEBHOOK_SECRET`, `LINEAR_TEAM_ID`
 - **Monitoring**: `SENTRY_DSN` (optional), `LOG_LEVEL`
+- **Behind Cloudflare** (web only, optional): `OUTPOST_CLOUDFLARE`, `OUTPOST_CLOUDFLARE_SECRET`. See [Origin lock (behind Cloudflare)](#origin-lock-behind-cloudflare)
 
 All default AI stages use `gpt-5.6-luna`: support investigation, independent confidence verification, ticket classification, and sentiment analysis. Anthropic is needed only for the explicit rollback or direct legacy-generator use. See [Support reply agent](support-agent.md) for model overrides and verification behavior.
 
@@ -237,15 +238,16 @@ to verify agent behavior without replying to real users.
 `SHADOW_MODE` is read by **more than one service**, and each one gates a different point
 in the flow. Set it consistently across an environment rather than on a single service:
 
-| Service               | What the flag changes                                                                                                                                                                                                                                                                                                                         |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `outpost-discord-bot` | At ingest. `thread-create.ts` and `message-create.ts` call `isShadowMode()` and divert to `handleShadowThreadCreate` / `handleShadowMessage`, recording the ticket and a shadow response silently instead of running the normal visible flow (`src/lib/shadow-mode.ts`).                                                                      |
-| `outpost-worker`      | At post-back. The `AI_RESPONSE` handler checks the flag immediately before `adapter.postResponse` and persists the response as a shadow `Message` row instead of posting (`queue/src/handlers/ai-response.ts`). Also gates `ONBOARDING_DIGEST`, which posts a daily digest straight to Discord via `DISCORD_DIGEST_CHANNEL_ID` over raw REST. |
+| Service               | What the flag changes                                                                                                                                                                                                                                                                                                                                     |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `outpost-discord-bot` | At ingest. `thread-create.ts` and `message-create.ts` call `isShadowMode()` and divert to `handleShadowThreadCreate` / `handleShadowMessage`, recording the new ticket or reply (and, for a new thread, queueing its AI response) instead of running the normal flow (`src/lib/shadow-mode.ts`). The shadow response row itself is written by the worker. |
+| `outpost-worker`      | At post-back. The `AI_RESPONSE` handler checks the flag immediately before `adapter.postResponse` and persists the response as a shadow `Message` row instead of posting (`queue/src/handlers/ai-response.ts`). Also gates `ONBOARDING_DIGEST`, which posts a daily digest straight to Discord via `DISCORD_DIGEST_CHANNEL_ID` over raw REST.             |
 
-For Discord either gate alone is enough to stop a post, so they are belt-and-braces. The
-worker's gate is the one that covers **every** platform (GitHub, Slack, Teams) plus the
-digest job, because that is where the adapter call lives — so a staging environment must
-have it set on `outpost-worker`, not only on a bot.
+The bot's gate does not stop the AI response: for a new thread the bot still queues the
+`AI_RESPONSE` job, and a worker without the flag posts it. The worker's gate is the one that
+covers **every** platform (GitHub, Slack, Teams) plus the digest job, because that is where
+the adapter call lives — so a staging environment must have it set on `outpost-worker`, not
+only on a bot.
 
 When adding any new outbound post path, check `SHADOW_MODE` before posting — otherwise
 staging will deliver to real users regardless of the flag.
@@ -315,6 +317,24 @@ All seven services expose health endpoints returning JSON:
 - Teams bot: `GET /health` (port 3003)
 - Linear sync: `GET /health` (port 3004)
 - Worker: `GET /health` (port 3005 — set by `ENV HEALTH_PORT=3005` in its Dockerfile; a platform-injected `PORT` takes precedence over `HEALTH_PORT`)
+
+## Origin lock (behind Cloudflare)
+
+A host such as Railway answers anyone who connects to a service directly, so a web app behind Cloudflare can still be reached around it. `outpost-web` can refuse every request that did not come through Cloudflare. Cloudflare adds the header `X-Origin-Auth: <secret>` to each request it forwards (a request header transform rule), and the middleware compares it with `OUTPOST_CLOUDFLARE_SECRET` in constant time (`apps/web/src/lib/cloudflare.ts`).
+
+| `OUTPOST_CLOUDFLARE` | What `outpost-web` does                                                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| unset, empty or `0`  | Nothing: exactly as without it. `CF-Connecting-IP` is never read                                                                                 |
+| `1`                  | A request without the right `X-Origin-Auth` gets 403 `forbidden`                                                                                 |
+| `log`                | Watch only: such a request is served as usual and logged as it would be refused (`would_block`). Use it to check the Cloudflare setup before `1` |
+
+- `OUTPOST_CLOUDFLARE_SECRET` holds the secret. Generate it with `openssl rand -hex 32`. With `1` or `log` and no secret, or with any other value of the flag, the server refuses to start (`apps/web/src/instrumentation.ts`): it never runs unprotected by mistake.
+- Only `/api/health` needs no header: the host health check does not pass through Cloudflare. Every other path is checked, static assets included.
+- The Postmark inbound webhook (`/api/webhooks/postmark`) is **not** exempt. Postmark must reach it through Cloudflare, at the public hostname, like any other client. Point the Postmark inbound webhook URL at the Cloudflare hostname, never at the Railway domain.
+- Each refused request is logged as `[ORIGIN_LOCK] would_block` with `mode`, `reason` (`no_header` or `wrong_header`), method, path, the client address from `X-Real-IP` and the user agent. The secret and the header sent are never logged.
+- Client IP for the password-reset rate limits (`apps/web/src/lib/client-ip.ts`): behind Cloudflare, `X-Real-IP` is a Cloudflare address shared by many users, so they would share one limit. With the flag on, `CF-Connecting-IP` is the client address, but only on a request that carried the right `X-Origin-Auth` and only when it is an IP address. On any other request it is ignored (anyone can send it) and `X-Real-IP` is used, as before.
+
+To turn it on: add the Cloudflare request header transform rule that sets `X-Origin-Auth` on every request to the web hostname, and set `OUTPOST_CLOUDFLARE_SECRET` to the same value on `outpost-web`. Set `OUTPOST_CLOUDFLARE=log` first and watch for `[ORIGIN_LOCK] would_block` lines: requests through Cloudflare must log none. Then set `OUTPOST_CLOUDFLARE=1`.
 
 ## Database Setup
 

@@ -30,7 +30,7 @@ export async function POST(request: Request) {
     }
 
     try {
-        const byIp = await hit(`pwreset:req:ip:${clientIp(request)}`, 10, 15 * 60);
+        const byIp = await hit(`pwreset:req:ip:${await clientIp(request)}`, 10, 15 * 60);
         if (!byIp.allowed) {
             console.warn('[PASSWORD_RESET] rate-limited scope=ip');
             return tooManyRequests();

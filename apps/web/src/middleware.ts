@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { requiresCsrfValidation, validateCsrfToken, setCsrfCookie } from '@/lib/csrf';
 import { isPublicPath } from '@/lib/public-paths';
+import { checkOrigin, cloudflareLock, ORIGIN_EXEMPT_PATHS } from '@/lib/cloudflare';
+import { peerIp } from '@/lib/client-ip';
 
 /**
  * Extensions served as static files out of `public/`.
@@ -40,6 +42,26 @@ const STATIC_ASSET_PATH =
 
 export async function middleware(request: NextRequest) {
     const { pathname } = request.nextUrl;
+
+    // The origin lock (OUTPOST_CLOUDFLARE, src/lib/cloudflare.ts) runs before everything else,
+    // public paths and static assets included: only Cloudflare knows the secret, so a request
+    // without it came to the host directly. Off (the default), nothing here runs.
+    const lock = cloudflareLock();
+    if (lock && !ORIGIN_EXEMPT_PATHS.has(pathname)) {
+        const origin = await checkOrigin(request, lock);
+        if (!origin.ok) {
+            // Never the header value or the secret.
+            console.warn(
+                `[ORIGIN_LOCK] would_block mode=${lock.mode} reason=${origin.reason} method=${request.method} path=${JSON.stringify(pathname)} ip=${JSON.stringify(peerIp(request))} ua=${JSON.stringify((request.headers.get('user-agent') ?? '').slice(0, 200))}`,
+            );
+            if (lock.mode === 'enforce') {
+                return new NextResponse('forbidden\n', {
+                    status: 403,
+                    headers: { 'Content-Type': 'text/plain' },
+                });
+            }
+        }
+    }
 
     // Resolved first and used to gate the static-asset bypass below, so that no
     // convenience check can ever preempt auth or CSRF for an API route.
@@ -82,5 +104,8 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-    matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+    // Every path, static assets included, so the origin lock covers them too. With the lock off
+    // the paths this used to skip (_next/static, _next/image, favicon.ico) still fall through to
+    // NextResponse.next() at the static-asset check above, as before.
+    matcher: ['/:path*'],
 };

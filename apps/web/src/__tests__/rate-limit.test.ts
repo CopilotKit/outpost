@@ -70,15 +70,15 @@ describe('hit()', () => {
 });
 
 describe('clientIp()', () => {
-    it('reads X-Real-IP', () => {
+    it('reads X-Real-IP', async () => {
         expect(
-            clientIp(new Request('http://x', { headers: { 'X-Real-IP': ' 203.0.113.9 ' } })),
+            await clientIp(new Request('http://x', { headers: { 'X-Real-IP': ' 203.0.113.9 ' } })),
         ).toBe('203.0.113.9');
     });
 
-    it('ignores X-Forwarded-For and falls back to "unknown"', () => {
+    it('ignores X-Forwarded-For and falls back to "unknown"', async () => {
         expect(
-            clientIp(
+            await clientIp(
                 new Request('http://x', { headers: { 'X-Forwarded-For': '1.1.1.1, 2.2.2.2' } }),
             ),
         ).toBe('unknown');
