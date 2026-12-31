@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mockPrisma, mockQueue } from './helpers/mocks.js';
 
 vi.mock('@copilotkit/outpost/db', () => mockPrisma());
@@ -26,7 +26,12 @@ vi.mock('@copilotkit/outpost/shared', async (importActual) => ({
     truncate: vi.fn((str: string, _len: number) => str),
 }));
 
-vi.mock('@copilotkit/outpost/shared/platforms', () => ({
+// The adapter is mocked so the test never talks to GitHub, but the mirror
+// helpers are the REAL ones: the gate that decides whether a comment reaches
+// the Slack mirror is the thing under test, and a mocked copy of it would
+// assert nothing.
+vi.mock('@copilotkit/outpost/shared/platforms', async (importActual) => ({
+    ...(await importActual<typeof import('@copilotkit/outpost/shared/platforms')>()),
     GitHubPlatformAdapter: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
         this.parseInboundEvent = mockParseInboundEvent;
         this.postSystemMessage = mockPostSystemMessage;
@@ -67,7 +72,9 @@ const TICKET = {
     sourceId: '42',
 };
 
-function makeEvent(overrides: Record<string, unknown> = {}): EmitterWebhookEvent<'issue_comment.created'> {
+function makeEvent(
+    overrides: Record<string, unknown> = {},
+): EmitterWebhookEvent<'issue_comment.created'> {
     return {
         id: 'evt-1',
         name: 'issue_comment',
@@ -76,21 +83,21 @@ function makeEvent(overrides: Record<string, unknown> = {}): EmitterWebhookEvent
             comment: {
                 body: 'I still have this problem after upgrading',
                 id: 100,
-                ...(overrides.comment as Record<string, unknown> ?? {}),
+                ...((overrides.comment as Record<string, unknown>) ?? {}),
             },
             issue: {
                 number: 42,
-                ...(overrides.issue as Record<string, unknown> ?? {}),
+                ...((overrides.issue as Record<string, unknown>) ?? {}),
             },
             repository: {
                 full_name: 'CopilotKit/CopilotKit',
-                ...(overrides.repository as Record<string, unknown> ?? {}),
+                ...((overrides.repository as Record<string, unknown>) ?? {}),
             },
             sender: {
                 login: 'user123',
                 id: 999,
                 type: 'User',
-                ...(overrides.sender as Record<string, unknown> ?? {}),
+                ...((overrides.sender as Record<string, unknown>) ?? {}),
             },
             ...overrides,
         },
@@ -106,11 +113,17 @@ describe('handleIssueComment', () => {
             plugin: 'github',
             externalId: 'CopilotKit/CopilotKit#42',
             ticket: TICKET,
-        } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<infer T> ? T : never);
+        } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<
+            infer T
+        >
+            ? T
+            : never);
 
         // Legacy fallback (should not be reached when link exists)
         vi.mocked(prisma.ticket.findFirst).mockResolvedValue(
-            TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T> ? T : never,
+            TICKET as ReturnType<typeof prisma.ticket.findFirst> extends Promise<infer T>
+                ? T
+                : never,
         );
         vi.mocked(prisma.message.create).mockResolvedValue({
             id: 'msg-1',
@@ -207,7 +220,11 @@ describe('handleIssueComment', () => {
             plugin: 'github',
             externalId: 'CopilotKit/CopilotKit#42',
             ticket: resolvedTicket,
-        } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<infer T> ? T : never);
+        } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<
+            infer T
+        >
+            ? T
+            : never);
 
         const event = makeEvent();
         await handleIssueComment(event);
@@ -231,7 +248,11 @@ describe('handleIssueComment', () => {
                 plugin: 'github',
                 externalId: 'CopilotKit/CopilotKit#42',
                 ticket: { ...TICKET, status },
-            } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<infer T> ? T : never);
+            } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<
+                infer T
+            >
+                ? T
+                : never);
 
             await handleIssueComment(makeEvent());
 
@@ -251,7 +272,11 @@ describe('handleIssueComment', () => {
                 plugin: 'github',
                 externalId: 'CopilotKit/CopilotKit#42',
                 ticket: { ...TICKET, status },
-            } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<infer T> ? T : never);
+            } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<
+                infer T
+            >
+                ? T
+                : never);
 
             await handleIssueComment(makeEvent());
 
@@ -268,7 +293,11 @@ describe('handleIssueComment', () => {
             plugin: 'github',
             externalId: 'CopilotKit/CopilotKit#42',
             ticket: waitingTicket,
-        } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<infer T> ? T : never);
+        } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<
+            infer T
+        >
+            ? T
+            : never);
 
         const event = makeEvent({
             sender: { login: 'teambot', id: 777, type: 'User' },
@@ -287,5 +316,83 @@ describe('handleIssueComment', () => {
 
         expect(prisma.message.create).not.toHaveBeenCalled();
         expect(createJob).not.toHaveBeenCalled();
+    });
+
+    // ─── The Slack ticket mirror ────────────────────────────────────────────
+    // A GitHub comment is a community follow-up, and the mirror is supposed to
+    // carry the whole life of a ticket. It used to stop at the AI reply: the
+    // comment reached the ticket but never the mirror, and nothing logged the
+    // gap — so an engineer reading the Slack thread saw a ticket with one
+    // answer and read it as the reporter having gone quiet.
+    describe('Slack mirror', () => {
+        const originalMode = process.env.SLACK_MIRROR_MODE;
+        const originalChannel = process.env.SLACK_MIRROR_CHANNEL_ID;
+
+        beforeEach(() => {
+            process.env.SLACK_MIRROR_MODE = 'live';
+            process.env.SLACK_MIRROR_CHANNEL_ID = 'C09AB2CD3EF';
+        });
+
+        afterEach(() => {
+            if (originalMode === undefined) delete process.env.SLACK_MIRROR_MODE;
+            else process.env.SLACK_MIRROR_MODE = originalMode;
+            if (originalChannel === undefined) delete process.env.SLACK_MIRROR_CHANNEL_ID;
+            else process.env.SLACK_MIRROR_CHANNEL_ID = originalChannel;
+        });
+
+        it('mirrors the comment into the ticket thread as a reply, not a new root', async () => {
+            await handleIssueComment(makeEvent());
+
+            expect(createJob).toHaveBeenCalledWith('SLACK_MIRROR', {
+                ticketId: 'ticket-1',
+                source: 'github',
+                kind: 'reply',
+                messageId: 'msg-1',
+            });
+        });
+
+        it('mirrors a team member comment too — the thread is the whole ticket', async () => {
+            await handleIssueComment(
+                makeEvent({ sender: { login: 'teambot', id: 777, type: 'User' } }),
+            );
+
+            expect(createJob).toHaveBeenCalledWith(
+                'SLACK_MIRROR',
+                expect.objectContaining({ kind: 'reply', messageId: 'msg-1' }),
+            );
+        });
+
+        it('does not enqueue a mirror job when the mirror is off', async () => {
+            process.env.SLACK_MIRROR_MODE = 'off';
+            await handleIssueComment(makeEvent());
+
+            expect(createJob).not.toHaveBeenCalled();
+        });
+
+        it('does not enqueue a mirror job while no channel is configured', async () => {
+            delete process.env.SLACK_MIRROR_CHANNEL_ID;
+            await handleIssueComment(makeEvent());
+
+            expect(createJob).not.toHaveBeenCalled();
+        });
+
+        it('does not enqueue a mirror job for a source the mirror does not cover', async () => {
+            vi.mocked(prisma.ticketExternalLink.findUnique).mockResolvedValue({
+                id: 'link-1',
+                ticketId: 'ticket-1',
+                plugin: 'github',
+                externalId: 'CopilotKit/CopilotKit#42',
+                ticket: { ...TICKET, source: 'WEB' },
+            } as unknown as ReturnType<typeof prisma.ticketExternalLink.findUnique> extends Promise<
+                infer T
+            >
+                ? T
+                : never);
+
+            await handleIssueComment(makeEvent());
+
+            expect(prisma.message.create).toHaveBeenCalled();
+            expect(createJob).not.toHaveBeenCalled();
+        });
     });
 });

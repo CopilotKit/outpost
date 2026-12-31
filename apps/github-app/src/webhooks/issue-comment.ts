@@ -1,6 +1,13 @@
 import type { EmitterWebhookEvent } from '@octokit/webhooks';
 import { prisma } from '@copilotkit/outpost/db';
-import { GitHubPlatformAdapter } from '@copilotkit/outpost/shared/platforms';
+import { createJob, JobType } from '@copilotkit/outpost/queue';
+import {
+    GitHubPlatformAdapter,
+    isMirrorableSource,
+    isSlackMirrorEnabled,
+    readSlackMirrorConfig,
+    toPlatformTarget,
+} from '@copilotkit/outpost/shared/platforms';
 import { reopensOnCustomerReply } from '@copilotkit/outpost/shared';
 import { getOctokit } from '../lib/github-client.js';
 import { findTicketBySourceId, isTeamMember } from '../lib/tickets.js';
@@ -14,7 +21,7 @@ export async function handleIssueComment(
 
     console.log(
         `[GitHub App] Comment on ${repository.full_name}#${issue.number} ` +
-        `by ${sender.login}: ${(comment.body ?? '').slice(0, 100)}`,
+            `by ${sender.login}: ${(comment.body ?? '').slice(0, 100)}`,
     );
 
     if (!isRepoAllowed(repository.full_name, config.allowedRepos)) {
@@ -51,11 +58,12 @@ export async function handleIssueComment(
 
         // Append the comment as a Message on the ticket
         const commentBody = message.content || comment.body;
-        await prisma.message.create({
+        const storedComment = await prisma.message.create({
             data: {
                 ticketId: ticket.id,
                 author: `${sender.login} (${sender.id})`,
-                content: commentBody.length > 8000 ? commentBody.slice(0, 7997) + '...' : commentBody,
+                content:
+                    commentBody.length > 8000 ? commentBody.slice(0, 7997) + '...' : commentBody,
                 type: 'USER',
             },
         });
@@ -63,6 +71,32 @@ export async function handleIssueComment(
         console.log(
             `[GitHub App] Comment from ${sender.login} appended to ticket ${ticket.displayId}`,
         );
+
+        // Mirror the follow-up under the ticket's existing Slack thread, the
+        // same way the shared InboundHandler mirrors a Discord reply. Without
+        // this, the reporter's follow-up on GitHub never reaches the mirror and
+        // an engineer reading the Slack thread sees a ticket with one AI answer
+        // and reads it as the reporter having gone quiet.
+        //
+        // The gate is the pair every other mirror producer uses: the mirror has
+        // to be configured, and the ticket's source has to be mirrorable. The
+        // mirror is an internal convenience view, so a queue hiccup here must
+        // never take down the comment handling for a real reporter.
+        if (isMirrorableSource(ticket.source) && isSlackMirrorEnabled(readSlackMirrorConfig())) {
+            try {
+                await createJob(JobType.SLACK_MIRROR, {
+                    ticketId: ticket.id,
+                    source: toPlatformTarget(ticket.source),
+                    kind: 'reply',
+                    messageId: storedComment.id,
+                });
+            } catch (error) {
+                console.error(
+                    `[GitHub App] Failed to enqueue Slack mirror for ticket ${ticket.displayId}:`,
+                    error instanceof Error ? error.message : String(error),
+                );
+            }
+        }
 
         // Check if the commenter is a team member
         const teamMember = await isTeamMember(sender.login);

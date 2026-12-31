@@ -37,6 +37,7 @@ export function mockQueue(): Record<string, unknown> {
         JobType: {
             AI_RESPONSE: 'AI_RESPONSE',
             TICKET_CLASSIFY: 'TICKET_CLASSIFY',
+            SLACK_MIRROR: 'SLACK_MIRROR',
         },
     };
 }
