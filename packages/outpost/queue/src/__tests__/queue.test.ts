@@ -551,6 +551,34 @@ describe('Worker', () => {
         );
     });
 
+    it('respects a handler minimum retry delay longer than exponential backoff', async () => {
+        const jobRow = makeJobRow({ attempts: 0, maxAttempts: 5 });
+        mockPrisma.$queryRaw.mockResolvedValueOnce([jobRow]);
+        mockPrisma.$queryRaw.mockResolvedValue([]);
+        mockPrismaJob.updateMany.mockResolvedValue({ count: 1 });
+        const scheduledAt = new Date(Date.now() + 10_000);
+
+        worker.on(JobType.AI_RESPONSE, async () => ({
+            success: false,
+            error: 'external delivery lease is still active',
+            retryable: true,
+            retryAfterMs: 10_000,
+        }));
+
+        worker.start();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mockPrismaJob.updateMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    status: 'PENDING',
+                    attempts: 1,
+                    runAt: scheduledAt,
+                }),
+            }),
+        );
+    });
+
     it('retries failed jobs with backoff when attempts remain', async () => {
         const jobRow = makeJobRow({ attempts: 1, maxAttempts: 5 }); // attempt will be 2
         mockPrisma.$queryRaw.mockResolvedValueOnce([jobRow]);

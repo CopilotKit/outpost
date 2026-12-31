@@ -133,6 +133,7 @@ model Message {
     // still PENDING, so folding them into the enum would lose the outcome.
     deliveryConfirmed        Boolean @default(false)
     escalationRequiredReason String?
+    slackMirrorDelivery     SlackMirrorDelivery?
     attachments        Json?
     createdAt          DateTime    @default(now())
 
@@ -147,6 +148,19 @@ model Message {
     // in-flight responses rather than to message history; createdAt second serves
     // the age cutoff and the ascending order the sweep reads in.
     @@index([responseState, createdAt])
+}
+
+// Per-message idempotency for posts to the external Slack mirror. This is a
+// separate table because mirror delivery is independent of the source message's
+// response lifecycle and must not overload responseError or attachments.
+model SlackMirrorDelivery {
+    id          String   @id @default(cuid())
+    messageId   String   @unique
+    message     Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+    deliveredAt DateTime?
+    claimToken  String?
+    claimUntil  DateTime?
+    createdAt   DateTime @default(now())
 }
 
 enum MessageType {

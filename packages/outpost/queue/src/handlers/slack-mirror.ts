@@ -11,6 +11,7 @@
  * `channelId:ts`), reusing the same table the Linear and GitHub links use.
  */
 
+import { randomUUID } from 'node:crypto';
 import { WebClient } from '@slack/web-api';
 import { prisma } from '@copilotkit/outpost/db';
 import {
@@ -38,6 +39,20 @@ export const SLACK_MIRROR_PLUGIN = 'slack';
  * header, origin line, and delivery note appended after truncation.
  */
 const MAX_MIRROR_TEXT = 2800;
+/** Bounds one Slack request; retries add two more attempts and their backoff sleeps. */
+const SLACK_REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * Gives a timed-out execution time to settle before another worker reclaims it.
+ * A stalled request or process can still outlive this lease.
+ */
+const REPLY_CLAIM_LEASE_MS = 120_000;
+
+/**
+ * Truncation counts grapheme clusters, so an emoji or a combining sequence is
+ * never cut in half. One segmenter for the process: building one per call is
+ * wasteful, and the segmentation itself is the expensive part.
+ */
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /** Minimal Slack surface the handler needs — lets tests inject a fake. */
 export interface SlackPoster {
@@ -56,8 +71,9 @@ export interface SlackMirrorDeps {
 }
 
 function truncate(value: string, max: number): string {
-    if (value.length <= max) return value;
-    return `${value.slice(0, max - 1)}…`;
+    const graphemes = Array.from(graphemeSegmenter.segment(value), ({ segment }) => segment);
+    if (graphemes.length <= max) return value;
+    return `${graphemes.slice(0, max - 1).join('')}…`;
 }
 
 /**
@@ -72,6 +88,9 @@ function escapeMrkdwn(value: string): string {
     return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+let cachedPosterToken: string | null = null;
+let cachedPoster: SlackPoster | null = null;
+
 function buildPoster(config: SlackMirrorConfig): SlackPoster {
     if (!config.token) {
         throw new Error(
@@ -79,18 +98,23 @@ function buildPoster(config: SlackMirrorConfig): SlackPoster {
                 'worker service (the mirror runs there, not in the Slack bot) and carry chat:write.',
         );
     }
+    if (cachedPoster && cachedPosterToken === config.token) return cachedPoster;
+
     // Cap the client's internal retry sleeps: WebClient's default policy can
     // sleep for minutes, which would outlive the job timeout and leave a post
     // in flight after the worker gave up on it.
     const client = new WebClient(config.token, {
+        timeout: SLACK_REQUEST_TIMEOUT_MS,
         retryConfig: { retries: 2, minTimeout: 200, maxTimeout: 2_000 },
     });
-    return {
+    cachedPosterToken = config.token;
+    cachedPoster = {
         async postMessage(args) {
             const result = await client.chat.postMessage(args);
             return { ts: result.ts as string | undefined };
         },
     };
+    return cachedPoster;
 }
 
 /**
@@ -218,10 +242,14 @@ function formatReplyPost(
  * first. Jobs can land out of order, and the mirror can be switched on partway
  * through a live conversation; neither should drop messages on the floor.
  *
- * Idempotency covers THREAD identity only: the TicketExternalLink row — not the
- * config — is the identity of the thread. It does NOT dedupe reply posts; a
- * duplicate reply job re-posts its message (it just cannot open a rival thread).
- * Message-level dedup needs a per-message marker and is tracked separately.
+ * Reply delivery is deduped by a durable per-message ledger. A worker claims the
+ * ledger row before posting and records delivery after Slack accepts the post;
+ * retries skip completed rows and cannot post concurrently for one message.
+ * Claims use the database clock and Slack requests have a timeout. A stalled
+ * execution can still outlive its lease; expiry does not cancel its work.
+ * Slack and Postgres cannot share a transaction, so a crash or an ambiguous post
+ * failure after Slack accepts a post but before the delivered marker commits can
+ * still cause one duplicate after the claim lease expires.
  *
  * Thread identity: the TicketExternalLink row — not the config — is the identity
  * of the thread. Two jobs for one ticket can both read "no link" and both post a
@@ -417,16 +445,70 @@ export async function handleSlackMirror(
             // Post into the channel the link records, not the currently configured
             // one: re-pointing SLACK_MIRROR_CHANNEL_ID must not orphan the replies
             // of tickets whose thread already lives somewhere else.
+            const claim = await acquireReplyClaim(db, message.id);
+            if (claim.status === 'delivered') {
+                return { success: true, data: { skipped: 'reply-already-mirrored' } };
+            }
+            if (claim.status === 'busy') {
+                return {
+                    success: false,
+                    error: `Slack mirror reply ${message.id} is claimed by another worker; retrying`,
+                    retryable: true,
+                    retryAfterMs: claim.retryAfterMs,
+                };
+            }
+
+            let releaseClaim = false;
+            let postAccepted = false;
             try {
                 await poster!.postMessage({
                     channel: thread!.channelId,
                     text,
                     thread_ts: thread!.ts,
                 });
+                postAccepted = true;
+                const completed = await db.slackMirrorDelivery.updateMany({
+                    where: {
+                        messageId: message.id,
+                        claimToken: claim.token,
+                        deliveredAt: null,
+                    },
+                    data: {
+                        deliveredAt: new Date(),
+                        claimToken: null,
+                        claimUntil: null,
+                    },
+                });
+                if (completed.count === 0) {
+                    return {
+                        success: false,
+                        error:
+                            `Slack accepted reply ${message.id}, but its delivery claim was fenced; ` +
+                            'the lease will expire and a retry may post it again',
+                        retryable: true,
+                    };
+                }
             } catch (err) {
-                const permanent = classifySlackError(err, ticket.displayId);
-                if (permanent) return permanent;
-                throw err;
+                if (!postAccepted) {
+                    const permanent = classifySlackError(err, ticket.displayId);
+                    if (permanent) {
+                        releaseClaim = true;
+                        return permanent;
+                    }
+                }
+                // An ambiguous failure may have happened after Slack accepted the
+                // post. Keep the claim and wait out its lease instead of spending
+                // another attempt discovering that the claim is still busy.
+                return {
+                    success: false,
+                    error: err instanceof Error ? err.message : String(err),
+                    retryable: true,
+                    retryAfterMs: REPLY_CLAIM_LEASE_MS + 100,
+                };
+            } finally {
+                if (releaseClaim) {
+                    await releaseReplyClaim(db, message.id, claim.token);
+                }
             }
         }
     }
@@ -466,4 +548,79 @@ function parseThreadRef(externalId: string): SlackThreadRef | null {
  */
 function isUniqueViolation(err: unknown): boolean {
     return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2002';
+}
+
+type ReplyClaim =
+    | { status: 'claimed'; token: string; claimUntil: Date }
+    | { status: 'delivered' }
+    | { status: 'busy'; retryAfterMs: number };
+
+/** Read the database clock so lease expiry does not depend on worker clock skew. */
+async function databaseNow(db: typeof prisma): Promise<Date> {
+    const rows = await db.$queryRaw<{ now: Date | string }[]>`SELECT clock_timestamp() AS now`;
+    const value = rows[0]?.now;
+    if (value === undefined) throw new Error('database clock returned no row');
+    return value instanceof Date ? value : new Date(value);
+}
+
+/** Atomically create or reclaim the per-message lease before posting to Slack. */
+async function acquireReplyClaim(db: typeof prisma, messageId: string): Promise<ReplyClaim> {
+    const token = randomUUID();
+    const now = await databaseNow(db);
+    const claimUntil = new Date(now.getTime() + REPLY_CLAIM_LEASE_MS);
+
+    try {
+        await db.slackMirrorDelivery.create({
+            data: { messageId, claimToken: token, claimUntil },
+        });
+        return { status: 'claimed', token, claimUntil };
+    } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+    }
+
+    const existing = await db.slackMirrorDelivery.findUnique({ where: { messageId } });
+    if (existing?.deliveredAt) return { status: 'delivered' };
+
+    const reclaimed = await db.slackMirrorDelivery.updateMany({
+        where: {
+            messageId,
+            deliveredAt: null,
+            OR: [{ claimUntil: null }, { claimUntil: { lte: now } }],
+        },
+        data: { claimToken: token, claimUntil },
+    });
+    if (reclaimed.count > 0) return { status: 'claimed', token, claimUntil };
+
+    // A competing execution may have completed between the first read and the
+    // conditional claim. Distinguish that from a still-live lease.
+    const latest = await db.slackMirrorDelivery.findUnique({ where: { messageId } });
+    if (latest?.deliveredAt) return { status: 'delivered' };
+    const leaseExpiry =
+        latest?.claimUntil instanceof Date
+            ? latest.claimUntil.getTime()
+            : now.getTime() + REPLY_CLAIM_LEASE_MS;
+    return {
+        status: 'busy',
+        retryAfterMs: Math.max(1_000, leaseExpiry - now.getTime() + 100),
+    };
+}
+
+/** Release only this execution's uncompleted lease; stale workers cannot clear a newer claim. */
+async function releaseReplyClaim(
+    db: typeof prisma,
+    messageId: string,
+    token: string,
+): Promise<void> {
+    try {
+        await db.slackMirrorDelivery.updateMany({
+            where: { messageId, claimToken: token, deliveredAt: null },
+            data: { claimToken: null, claimUntil: null },
+        });
+    } catch (error) {
+        // The lease expiry is the recovery path if the release write itself fails.
+        console.error(
+            `[Slack Mirror] Failed to release reply claim for Message ${messageId}:`,
+            error instanceof Error ? error.message : String(error),
+        );
+    }
 }
